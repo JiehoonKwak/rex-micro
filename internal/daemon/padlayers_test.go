@@ -215,3 +215,33 @@ func TestPausedDaemonLeavesThePad(t *testing.T) {
 		return slices.Contains(pad.got()[n:], "host.focused_app "+padmap.Link(0))
 	})
 }
+
+// A pause that arrives while the connect probe waits out its first delay
+// holds the probe too: it asks the pad only after the last resume.
+func TestPauseHoldsAConnectProbeAlreadyWaiting(t *testing.T) {
+	cfg, _ := config.Parse("")
+	pad := &recPad{}
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfg: cfg, padIO: pad, pad: micro.New(&fakeDevice{events: make(chan hid.Event)}, micro.Hooks{}),
+		padTell: make(chan int, 1), padJobs: make(chan padJob, 1), requests: make(chan request, 16)}
+	d.eng = engine.New(cfg, nil, nil, nil)
+	d.onPad(micro.Event{Connected: true, Transport: "USB"}, d.logger)
+	d.onRequest(request{Cmd: "pause", reply: make(chan any, 1), done: make(chan struct{})}, d.logger)
+	handle := func(until time.Time) {
+		for time.Now().Before(until) {
+			select {
+			case r := <-d.requests:
+				d.onRequest(r, d.logger)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	handle(time.Now().Add(1200 * time.Millisecond)) // past the probe's first and second try
+	if got := pad.got(); len(got) > 0 {
+		t.Fatalf("the probe asked the paused pad: %q", got)
+	}
+	d.onRequest(request{resume: true}, d.logger)
+	handle(time.Now().Add(time.Second))
+	if !slices.Contains(pad.got(), "device.status") || d.status.Firmware != "0.6.2" {
+		t.Fatalf("after resume the pad got %q, firmware %q", pad.got(), d.status.Firmware)
+	}
+}
