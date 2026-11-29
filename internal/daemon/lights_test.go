@@ -41,7 +41,7 @@ func (b *backlightFails) Send(frame func(string) [][]byte) error {
 func TestLightsAfterAFailedWrite(t *testing.T) {
 	cfg, _ := config.Parse("")
 	dev := &backlightFails{fakeDevice: fakeDevice{events: make(chan hid.Event)}}
-	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfg: cfg, pad: micro.New(dev)}
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfg: cfg, pad: micro.New(dev, micro.Hooks{})}
 	d.eng = engine.New(cfg, nil, nil, nil)
 	d.status.Connected = true
 	pane := &rex.Pane{Block: "b1", App: "claude-code"}

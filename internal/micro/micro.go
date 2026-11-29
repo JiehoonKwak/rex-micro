@@ -50,14 +50,22 @@ type Pad struct {
 	wmu     sync.Mutex // one message, with its recovery, at a time
 	nextID  int
 	waiters map[int]waiter
-	// Raw, when set, receives every decoded message (for `rex-micro monitor`).
+	hooks   Hooks
+}
+
+// Hooks let a diagnostic command (`rex-micro test`, monitor) see the raw
+// traffic. They run on the pad's own goroutine, so what they touch must be
+// safe to share.
+type Hooks struct {
+	// Raw, when set, receives every decoded message.
 	Raw func(protocol.Message)
 	// RawReport, when set, receives every input report as delivered by the OS.
 	RawReport func([]byte)
 }
 
-func New(dev hid.Device) *Pad {
-	p := &Pad{dev: dev, events: make(chan Event, 256), nextID: 100, waiters: map[int]waiter{}}
+// New starts reading dev. The hooks are fixed before the first report.
+func New(dev hid.Device, hooks Hooks) *Pad {
+	p := &Pad{dev: dev, events: make(chan Event, 256), nextID: 100, waiters: map[int]waiter{}, hooks: hooks}
 	go p.loop()
 	return p
 }
@@ -76,12 +84,12 @@ func (p *Pad) loop() {
 		case hid.Disconnected:
 			p.events <- Event{Disconnected: true, Transport: e.Transport}
 		case hid.Report:
-			if p.RawReport != nil {
-				p.RawReport(e.Data)
+			if p.hooks.RawReport != nil {
+				p.hooks.RawReport(e.Data)
 			}
 			for _, m := range p.dec.Feed(e.Data) {
-				if p.Raw != nil {
-					p.Raw(m)
+				if p.hooks.Raw != nil {
+					p.hooks.Raw(m)
 				}
 				if m.ID != nil {
 					p.mu.Lock()
