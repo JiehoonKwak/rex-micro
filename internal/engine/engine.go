@@ -5,10 +5,12 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -148,16 +150,18 @@ func (e *Engine) SetConfig(cfg *config.Config) {
 	// runs its `up` action (push-to-talk must always stop).
 }
 
-// Reset cancels every held key and pending gesture, running the `up` action
-// of held keys so paired actions (push-to-talk) finish. Call it when inputs
-// stop arriving: the pad disconnected or the daemon paused.
+// Reset ends every gesture: a tap still waiting out its double window fires
+// its press (the tap was made), and held keys run their `up` action so
+// paired actions (push-to-talk) finish. Call it when inputs stop arriving:
+// the pad disconnected or the daemon paused.
 func (e *Engine) Reset() {
-	e.hideKeys()
-	for name, s := range e.keys {
-		if s.down {
+	e.fireWaiting(func(string, *keyState) bool { return true })
+	for _, name := range e.inOrder() {
+		if s := e.keys[name]; s.down {
 			e.fire(name, "up", s)
 		}
 	}
+	e.hideKeys()
 	e.keys = map[string]*keyState{}
 	e.micHeld = map[string]bool{}
 	e.stickDir = ""
@@ -348,11 +352,12 @@ func (e *Engine) keyUp(name string, now time.Time) {
 }
 
 // Advance fires gestures whose time has come: holds and single presses that
-// waited to rule out a double.
+// waited to rule out a double, oldest first.
 func (e *Engine) Advance(now time.Time) {
 	e.now = now
 	e.keysTimeout(now)
-	for name, s := range e.keys {
+	for _, name := range e.inOrder() {
+		s := e.keys[name] // a gesture fired before may have ended this one
 		if s.down && !s.holdFired && s.binding.Gesture("hold") != nil && now.Sub(s.downAt) >= e.cfg.Timing.Hold.Duration {
 			s.holdFired = true
 			s.tapAt = time.Time{}
@@ -363,6 +368,47 @@ func (e *Engine) Advance(now time.Time) {
 			if !s.pressed {
 				e.fire(name, "press", s)
 			}
+		}
+	}
+}
+
+// inOrder lists the keys with gesture state oldest first: by the tap that
+// waits for its double, else by when the key went down, then by name. Map
+// order would make the same input give different actions when one gesture
+// changes what the next does (a press that switches the layer).
+func (e *Engine) inOrder() []string {
+	since := func(s *keyState) time.Time {
+		if !s.tapAt.IsZero() {
+			return s.tapAt
+		}
+		return s.downAt
+	}
+	names := make([]string, 0, len(e.keys))
+	for name := range e.keys {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(since(e.keys[a]).Compare(since(e.keys[b])), cmp.Compare(a, b))
+	})
+	return names
+}
+
+// fireWaiting ends the double window of every released key that waits for
+// its second tap and that end picks, oldest first, and fires its press with
+// the binding it began with unless the press already fired (eager). Every
+// window it ends is closed before any press fires, so a press that switches
+// the layer, which ends windows again, cannot fire one twice.
+func (e *Engine) fireWaiting(end func(name string, s *keyState) bool) {
+	var due []string
+	for _, name := range e.inOrder() {
+		if s := e.keys[name]; !s.down && !s.tapAt.IsZero() && end(name, s) {
+			s.tapAt = time.Time{}
+			due = append(due, name)
+		}
+	}
+	for _, name := range due {
+		if s := e.keys[name]; !s.pressed {
+			e.fire(name, "press", s)
 		}
 	}
 }
@@ -533,12 +579,14 @@ func (e *Engine) fire(name, gesture string, s *keyState) {
 	if a == nil {
 		return
 	}
+	// A gesture can fire another inside it (a layer switch fires waiting
+	// taps), so the one being fired is restored afterwards.
+	cur, curGesture, queued := e.cur, e.gesture, e.queued
+	defer func() { e.cur, e.gesture, e.queued = cur, curGesture, queued }()
 	e.cur, e.gesture, e.queued = s, gesture, false
-	defer func() { e.cur, e.gesture = nil, "" }()
 	e.countUse(name, gesture, s)
-	e.do(name, a)
-	if gesture == "down" && !e.queued && s.press != nil {
-		s.press.started.Store(true) // a builtin acts at once
+	if e.do(name, a) && gesture == "down" && !e.queued && s.press != nil {
+		s.press.started.Store(true) // a builtin acted at once
 	}
 }
 
@@ -627,10 +675,12 @@ func (e *Engine) agentDefault() *config.KeyBinding {
 	return &config.KeyBinding{Press: agentDefault(e.cfg.Agents.Press), Double: agentDefault(e.cfg.Agents.Double)}
 }
 
-func (e *Engine) do(name string, a *config.Action) {
+// do performs an action, or hands it to run. It reports false when it
+// skipped the action (nothing to act on), so a skipped down skips its up.
+func (e *Engine) do(name string, a *config.Action) bool {
 	switch a.Kind() {
 	case "builtin":
-		e.builtin(name, a.Builtin)
+		return e.builtin(name, a.Builtin)
 	case "action":
 		action, args := a.Action, a.Args
 		e.effect(name, func() error { return e.exec.Perform(action, args) })
@@ -640,7 +690,7 @@ func (e *Engine) do(name string, a *config.Action) {
 			p := e.cur.target
 			if p == nil {
 				e.logf("%s: no agent pane to send %v to; skipped", name, keys)
-				return
+				return false
 			}
 			block = p.Block
 		}
@@ -649,7 +699,7 @@ func (e *Engine) do(name string, a *config.Action) {
 		p := e.cur.target // text always goes to the selected agent pane
 		if p == nil {
 			e.logf("%s: no agent pane to type into; skipped", name)
-			return
+			return false
 		}
 		block, text := p.Block, a.Text
 		e.effect(name, func() error { return e.exec.SendText(block, text) })
@@ -662,7 +712,7 @@ func (e *Engine) do(name string, a *config.Action) {
 		}
 		if a.Held {
 			e.holdNow(name, combo)
-			break
+			return true
 		}
 		e.effect(name, func() error { return e.exec.Shortcut(combo, app, program) })
 	case "rex":
@@ -673,6 +723,7 @@ func (e *Engine) do(name string, a *config.Action) {
 		env := ShellEnv(name, e.gesture, e.cur.layer, e.cur.target) // as the gesture began
 		e.effect(name, func() error { return e.exec.Shell(cmd, detach, env) })
 	}
+	return true
 }
 
 // holdNow presses or releases a held shortcut at once, bypassing the effect
@@ -759,7 +810,9 @@ func (e *Engine) agentPane() *rex.Pane {
 	return agents.MostUrgent(e.panes)
 }
 
-func (e *Engine) builtin(name, b string) {
+// builtin performs a builtin and reports whether it acted. "none" acts: it
+// does what it was asked to.
+func (e *Engine) builtin(name, b string) bool {
 	switch {
 	case b == "none":
 	case b == "layer.next":
@@ -770,8 +823,10 @@ func (e *Engine) builtin(name, b string) {
 		for i, l := range e.cfg.Layers {
 			if l.Name == strings.TrimPrefix(b, "layer.") {
 				e.setLayer(i)
+				return true
 			}
 		}
+		return false
 	case strings.HasPrefix(b, "session."):
 		n, _ := strconv.Atoi(strings.TrimPrefix(b, "session."))
 		var pick *rex.Pane
@@ -783,7 +838,7 @@ func (e *Engine) builtin(name, b string) {
 		}
 		if pick == nil {
 			e.logf("%s: no session %d", name, n)
-			return
+			return false
 		}
 		p := *pick
 		e.effect(name, func() error { return e.exec.Show(p, false) })
@@ -797,7 +852,7 @@ func (e *Engine) builtin(name, b string) {
 			p = e.agentPane()
 		}
 		if p == nil {
-			return
+			return false
 		}
 		e.show(name, *p, b == "agent.show_zoom")
 	case b == "keys.show":
@@ -809,12 +864,16 @@ func (e *Engine) builtin(name, b string) {
 				waiting = append(waiting, p)
 			}
 		}
-		if p := agents.MostUrgent(waiting); p != nil {
-			e.show(name, *p, false)
+		p := agents.MostUrgent(waiting)
+		if p == nil {
+			return false
 		}
+		e.show(name, *p, false)
 	default:
 		e.logf("%s: unknown builtin %q", name, b)
+		return false
 	}
+	return true
 }
 
 func (e *Engine) show(name string, p rex.Pane, zoom bool) {
@@ -835,20 +894,18 @@ func (e *Engine) setLayer(i int) {
 		return
 	}
 	e.layer = i
-	// Pending double-taps belong to the old layer; a key that is down
-	// finishes its gesture with the binding it began with. An Agent Key that
-	// already showed its agent keeps its tap while the new layer still has it
-	// show and zoom: the show itself can switch the layer (the program it
-	// brings into view), and the double completes the gesture it began.
-	for name, s := range e.keys {
-		if !s.down && (!s.pressed || !eager(name, e.binding(name))) {
-			s.tapAt = time.Time{}
-		}
-	}
+	// The new layer takes the taps that follow, so a tap waiting for its
+	// double fires its press now, with the binding it began with; a key that
+	// is down finishes its gesture with that binding too. The presses fire
+	// after OnLayer: one that switches the layer again comes later. An Agent
+	// Key that already showed its agent keeps its tap while the new layer
+	// still has it show and zoom: the show itself can switch the layer (the
+	// program it brings into view), and the double completes the gesture.
 	e.logf("layer %d (%s)", i+1, e.cfg.Layers[i].Name)
 	if e.OnLayer != nil {
 		e.OnLayer(i)
 	}
+	e.fireWaiting(func(name string, s *keyState) bool { return !s.pressed || !eager(name, e.binding(name)) })
 }
 
 func agentIndex(name string) (int, bool) {

@@ -815,3 +815,93 @@ func TestPressFollowsTheAgentItsDownShowed(t *testing.T) {
 		}
 	}
 }
+
+// A tap waiting out its double window is a finished press: a layer switch
+// (another key, the front app or the Rex program) or the pad going away
+// fires it at once with the binding it began with, instead of dropping it.
+// The new layer takes the taps that follow.
+func TestWaitingTapFiresWhenItsWaitIsCut(t *testing.T) {
+	cfg := "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { press = { key = \"a\" }, double = { key = \"b\" } }\nACT07 = { builtin = \"layer.next\" }\n" +
+		"[[layer]]\nname = \"two\"\nmatch = { program = \"htop\" }\n[layer.keys]\nACT06 = { key = \"y\" }\n"
+	for _, c := range []struct {
+		name string
+		cut  func(e *Engine)
+	}{
+		{"another key switches the layer", func(e *Engine) { press(e, "ACT07", t0.Add(100*time.Millisecond)) }},
+		{"the Rex program switches the layer", func(e *Engine) { e.SetContext("Rex", "htop") }},
+		{"the pad goes away", func(e *Engine) { e.Reset() }},
+	} {
+		e, r := setup(t, cfg)
+		e.SetContext("Rex", "zsh")
+		press(e, "ACT06", t0)
+		c.cut(e)
+		if !slices.Equal(r.calls, []string{`keys "" a`}) {
+			t.Errorf("%s: calls %q right after, want the tap's press", c.name, r.calls)
+		}
+		e.Advance(t0.Add(time.Second))
+		if len(r.calls) != 1 {
+			t.Errorf("%s: calls %q, want the press once", c.name, r.calls)
+		}
+	}
+
+	// A key whose down switches the layer still gets its up, although the
+	// switch fires another key's waiting tap in the middle of that down.
+	e, r := setup(t, "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { press = { key = \"a\" }, double = { key = \"b\" } }\nACT09 = { down = { builtin = \"layer.next\" }, up = { key = \"u\" } }\n[[layer]]\nname = \"two\"\n")
+	press(e, "ACT06", t0)
+	press(e, "ACT09", t0.Add(100*time.Millisecond))
+	want(t, r, `keys "" a`, `keys "" u`)
+}
+
+// Taps that come due together fire oldest first, and one that switches the
+// layer fires the rest in the same order: identical input, identical actions.
+// The pad and lights hear the layer the engine ends on last.
+func TestDueTapsFireInTheOrderTheyWereMade(t *testing.T) {
+	cfg := "[[layer]]\nname = \"base\"\n[layer.keys]\n" +
+		"ACT06 = { press = { builtin = \"layer.next\" }, double = { key = \"x\" } }\n" +
+		"ACT07 = { press = { key = \"a\" }, double = { key = \"b\" } }\n" +
+		"ACT08 = { press = { key = \"c\" }, double = { key = \"d\" } }\n" +
+		"ACT09 = { press = { builtin = \"layer.next\" }, double = { key = \"z\" } }\n" +
+		"[[layer]]\nname = \"two\"\n[[layer]]\nname = \"three\"\n"
+	for run := 0; run < 50; run++ {
+		e, r := setup(t, cfg)
+		e.logf = func(string, ...any) {}
+		told := -1
+		e.OnLayer = func(i int) { told = i }
+		press(e, "ACT08", t0)
+		press(e, "ACT06", t0.Add(40*time.Millisecond))
+		press(e, "ACT09", t0.Add(80*time.Millisecond))
+		press(e, "ACT07", t0.Add(120*time.Millisecond))
+		e.Advance(t0.Add(time.Second)) // one late tick: every window is over
+		if w := []string{`keys "" c`, `keys "" a`}; !slices.Equal(r.calls, w) {
+			t.Fatalf("run %d: calls %q, want %q", run, r.calls, w)
+		}
+		if e.Layer() != 2 || told != 2 {
+			t.Fatalf("run %d: layer %d, last told %d; want both 2", run, e.Layer(), told)
+		}
+	}
+}
+
+// A key's up runs only if its down acted: a down that was skipped for want
+// of a pane or session skips its up too. A down that switches the layer, or
+// is "none", acted.
+func TestUpSkipsWithItsDown(t *testing.T) {
+	for _, c := range []struct {
+		down string
+		ran  bool
+	}{
+		{`{ text = "hi" }`, false},
+		{`{ key = "y", target = "agent" }`, false},
+		{`{ builtin = "session.3" }`, false},
+		{`{ builtin = "agent.show" }`, false},
+		{`{ builtin = "agent.attention" }`, false},
+		{`{ builtin = "layer.next" }`, true},
+		{`{ builtin = "none" }`, true},
+	} {
+		e, r := setup(t, "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { down = "+c.down+", up = { key = \"enter\" } }\n[[layer]]\nname = \"two\"\n")
+		e.SetPanes([]rex.Pane{{Block: "shell", SessionIndex: 1}}, [agents.Keys]agents.Slot{})
+		press(e, "ACT06", t0)
+		if ran := slices.Contains(r.calls, `keys "" enter`); ran != c.ran {
+			t.Errorf("down %s: up ran = %v, want %v (calls %q)", c.down, ran, c.ran, r.calls)
+		}
+	}
+}
