@@ -49,6 +49,7 @@ type request struct {
 	pad     *padDone
 	padLost error // a layer notice the pad never took
 	resume  bool  // a pausing client hung up
+	probe   bool  // a connect probe stopped for a pause
 	reply   chan any
 	done    chan struct{} // closed when a pausing client disconnects
 }
@@ -122,6 +123,7 @@ type daemon struct {
 	fronts       chan string
 	snapshots    chan snapshot
 	requests     chan request
+	stop         <-chan struct{} // closed when the daemon stops
 
 	// The pad's own layers (padlayers.go).
 	padJobs   chan padJob
@@ -131,10 +133,11 @@ type daemon struct {
 	padGen    int
 	padSynced bool
 	padToldAt time.Time
-	padWant   int     // the layer last sent to the pad
-	padIO     padPort // the pad, as the worker uses it
-	padProbe  bool    // the pad connected while paused; ask its firmware on resume
-	padResync bool    // a keymap sync was put off by a pause
+	padWant   int         // the layer last sent to the pad
+	padIO     padPort     // the pad, as the worker uses it
+	padProbe  bool        // the pad connected while paused; ask its firmware on resume
+	padHeld   atomic.Bool // paused, as the probe goroutine sees it
+	padResync bool        // a keymap sync was put off by a pause
 
 	// The keys overlay (overlay.go).
 	keys     keysView
@@ -206,6 +209,7 @@ func Start(opts Options) error {
 		padSeen:      make(chan int, 1),
 		keysOut:      make(chan string, 1),
 		status:       Status{PID: os.Getpid(), Executable: exe, Config: cfgPath},
+		stop:         opts.Stop,
 	}
 	d.padIO = d.pad
 	if st, err := os.Stat(cfgPath); err == nil {
@@ -429,22 +433,48 @@ func (d *daemon) probePad() {
 	}
 	d.padProbe = false
 	transport := d.status.Transport
+	stopped := func() bool {
+		select {
+		case <-d.stop:
+			return true
+		default:
+			return false
+		}
+	}
+	tell := func(r request) {
+		select {
+		case d.requests <- r:
+		case <-d.stop:
+		}
+	}
 	go func() {
 		// The pad can miss a request sent the instant it enumerates; retry.
+		// The probe ends with the daemon.
 		var st micro.Status
 		var err error
 		for try := 0; try < 4; try++ {
-			time.Sleep(time.Duration(300+700*try) * time.Millisecond)
+			select {
+			case <-time.After(time.Duration(300+700*try) * time.Millisecond):
+			case <-d.stop:
+				return
+			}
+			if d.padHeld.Load() { // a pause came meanwhile; the resume probes
+				tell(request{probe: true})
+				return
+			}
 			if st, err = d.padIO.Status(1500 * time.Millisecond); err == nil {
 				break
 			}
+		}
+		if stopped() {
+			return
 		}
 		if err != nil {
 			d.logger.Printf("pad connected over %s but did not answer device.status: %v", transport, err)
 			return
 		}
 		d.logger.Printf("pad connected over %s, firmware %s", transport, st.Version)
-		d.requests <- request{fw: &st}
+		tell(request{fw: &st})
 	}()
 }
 
@@ -458,6 +488,7 @@ func (d *daemon) pause() {
 		d.eng.Reset()
 	}
 	d.pauses++
+	d.padHeld.Store(true)
 	d.updatePadOn()
 	select {
 	case <-d.padJobs:
@@ -477,6 +508,7 @@ func (d *daemon) resume() {
 		return
 	}
 	d.pauses--
+	d.padHeld.Store(d.pauses > 0)
 	d.updatePadOn()
 	if d.pauses > 0 || !d.status.Connected {
 		return
@@ -661,6 +693,8 @@ func (d *daemon) onRequest(r request, logger *log.Logger) {
 		go func() { <-r.done; d.requests <- request{resume: true} }()
 	case r.resume:
 		d.resume()
+	case r.probe:
+		d.probePad()
 	case r.pad != nil:
 		d.onPadDone(r.pad)
 	case r.padLost != nil:
