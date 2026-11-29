@@ -118,6 +118,7 @@ type keyState struct {
 // down always gets its up, wherever focus has gone since.
 type keyPress struct {
 	hasDown bool
+	skipped bool // the down had nothing to act on; the engine's own state
 	started atomic.Bool
 }
 
@@ -152,17 +153,18 @@ func (e *Engine) SetConfig(cfg *config.Config) {
 	// runs its `up` action (push-to-talk must always stop).
 }
 
-// Reset ends every gesture: a tap still waiting out its double window fires
-// its press (the tap was made), and held keys run their `up` action so
-// paired actions (push-to-talk) finish. Call it when inputs stop arriving:
-// the pad disconnected or the daemon paused.
+// Reset ends every gesture: held keys run their `up` action so paired
+// actions (push-to-talk) finish, then a tap still waiting out its double
+// window fires its press (the tap was made); releases go first, so a slow
+// press cannot hold one up. Call it when inputs stop arriving: the pad
+// disconnected or the daemon paused.
 func (e *Engine) Reset() {
-	e.fireWaiting(func(string, *keyState) bool { return true })
 	for _, name := range e.inOrder() {
 		if s := e.keys[name]; s.down {
 			e.fire(name, "up", s)
 		}
 	}
+	e.fireWaiting(func(string, *keyState) bool { return true })
 	e.hideKeys()
 	e.keys = map[string]*keyState{}
 	e.micHeld = map[string]bool{}
@@ -583,12 +585,24 @@ func (e *Engine) fire(name, gesture string, s *keyState) {
 	}
 	// A gesture can fire another inside it (a layer switch fires waiting
 	// taps), so the one being fired is restored afterwards.
+	if gesture == "up" && s.press != nil && s.press.skipped {
+		// Also an up that acts at once (a layer switch), which the queued
+		// effects' check would not stop.
+		e.logf("%s: its down action was skipped; skipped the up action", name)
+		return
+	}
 	cur, curGesture, queued := e.cur, e.gesture, e.queued
 	defer func() { e.cur, e.gesture, e.queued = cur, curGesture, queued }()
 	e.cur, e.gesture, e.queued = s, gesture, false
 	e.countUse(name, gesture, s)
-	if e.do(name, a) && gesture == "down" && !e.queued && s.press != nil {
-		s.press.started.Store(true) // a builtin acted at once
+	acted := e.do(name, a)
+	if gesture == "down" && s.press != nil {
+		switch {
+		case !acted:
+			s.press.skipped = true
+		case !e.queued:
+			s.press.started.Store(true) // a builtin acted at once
+		}
 	}
 }
 
