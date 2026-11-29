@@ -163,7 +163,7 @@ func TestPausedDaemonLeavesThePad(t *testing.T) {
 		t.Fatal(err)
 	}
 	pad, dev := &recPad{}, &fakeDevice{events: make(chan hid.Event)}
-	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfgPath: path, cfg: cfg, padIO: pad, pad: micro.New(dev),
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfgPath: path, cfg: cfg, padIO: pad, pad: micro.New(dev, micro.Hooks{}),
 		padTell: make(chan int, 1), padSeen: make(chan int, 1), padJobs: make(chan padJob, 1),
 		requests: make(chan request, 16), keysOut: make(chan string, 1)}
 	d.eng = engine.New(cfg, nil, nil, nil)

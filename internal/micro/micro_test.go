@@ -139,7 +139,7 @@ func (f *filePad) handle(m protocol.Message) {
 func TestWriteFileSurvivesCutWrites(t *testing.T) {
 	data := strings.Repeat("0123456789abcdef", 300) // 4800 bytes: two chunks
 	dev := &filePad{events: make(chan hid.Event, 4096), fail: map[int]bool{1: true, 3: true}, files: map[string]string{"keymap.json": "old"}}
-	p := New(dev)
+	p := New(dev, Hooks{})
 	defer p.Close()
 	go func() {
 		for range p.Events() {
@@ -164,7 +164,7 @@ func TestWriteFileSurvivesCutWrites(t *testing.T) {
 func TestRequestWaitsForACutMessageToEnd(t *testing.T) {
 	cut := make(chan struct{})
 	dev := &filePad{events: make(chan hid.Event, 4096), fail: map[int]bool{1: true}, files: map[string]string{"keymap.json": "km"}, cut: cut}
-	p := New(dev)
+	p := New(dev, Hooks{})
 	defer p.Close()
 	go func() {
 		for range p.Events() {
@@ -179,11 +179,32 @@ func TestRequestWaitsForACutMessageToEnd(t *testing.T) {
 	}
 }
 
+// The monitor hooks see the traffic from the first report, which can arrive
+// as soon as the pad's loop starts: they are fixed when the pad is made,
+// never set from another goroutine while the loop reads them.
+func TestHooksSeeTheFirstReport(t *testing.T) {
+	dev := &fakePad{events: make(chan hid.Event, 16)}
+	for _, ev := range reply(`{"m":"v.oai.hid","p":{"k":"ACT07","act":1,"ag":0}}`) {
+		dev.events <- ev
+	}
+	raw, reports := make(chan string, 16), make(chan []byte, 16)
+	p := New(dev, Hooks{Raw: func(m protocol.Message) { raw <- string(m.Raw) }, RawReport: func(b []byte) { reports <- b }})
+	defer p.Close()
+	select {
+	case <-p.Events():
+	case <-time.After(time.Second):
+		t.Fatal("the key report never arrived")
+	}
+	if len(reports) == 0 || len(raw) != 1 || !strings.Contains(<-raw, "ACT07") {
+		t.Fatalf("hooks saw %d reports and %d messages, want the key's", len(reports), len(raw))
+	}
+}
+
 // Review 2026-11-05: ChatGPT's numbered thstatus reply was taken as our
 // device.status reply, so the status came back empty and the conflict went unseen.
 func TestReplyMustMatchMethod(t *testing.T) {
 	dev := &fakePad{events: make(chan hid.Event, 16)}
-	p := New(dev)
+	p := New(dev, Hooks{})
 	defer p.Close()
 	foreign := make(chan string, 1)
 	go func() {

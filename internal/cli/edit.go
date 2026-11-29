@@ -72,7 +72,7 @@ func edit() error {
 		if dev, err := hid.Open(); err != nil {
 			opts.PadNote = "Pad not found (" + err.Error() + "); use the arrow keys."
 		} else {
-			pad := micro.New(dev)
+			pad := micro.New(dev, micro.Hooks{})
 			defer pad.Close()
 			opts.Pad = controls(pad, cfg.Stick)
 		}

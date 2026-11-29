@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -63,11 +64,21 @@ func hardwareTest(args []string) error {
 	if err != nil {
 		return err
 	}
-	pad := micro.New(dev)
-	defer pad.Close()
 	rep := &testReport{When: time.Now(), Version: Version, Lights: map[string]bool{}}
-	pad.Raw = func(m protocol.Message) { rep.Messages = append(rep.Messages, string(m.Raw)) }
-	pad.RawReport = func(b []byte) { rep.Reports = append(rep.Reports, hex.EncodeToString(b)) }
+	var rawMu sync.Mutex // the hooks run on the pad's goroutine
+	pad := micro.New(dev, micro.Hooks{
+		Raw: func(m protocol.Message) {
+			rawMu.Lock()
+			rep.Messages = append(rep.Messages, string(m.Raw))
+			rawMu.Unlock()
+		},
+		RawReport: func(b []byte) {
+			rawMu.Lock()
+			rep.Reports = append(rep.Reports, hex.EncodeToString(b))
+			rawMu.Unlock()
+		},
+	})
+	defer pad.Close()
 
 	inputs := make(chan protocol.Input, 64)
 	connected := make(chan string, 1)
@@ -205,7 +216,9 @@ func hardwareTest(args []string) error {
 	restore()
 	path := testReportPath()
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	rawMu.Lock()
 	out, _ := json.MarshalIndent(rep, "", "  ")
+	rawMu.Unlock()
 	_ = os.WriteFile(path, out, 0o644)
 	fmt.Println()
 	if hint := stickHint(steps); hint != "" {
@@ -392,9 +405,8 @@ func monitor() error {
 	if err != nil {
 		return err
 	}
-	pad := micro.New(dev)
+	pad := micro.New(dev, micro.Hooks{Raw: func(m protocol.Message) { fmt.Printf("%s  %s\n", time.Now().Format("15:04:05.000"), m.Raw) }})
 	defer pad.Close()
-	pad.Raw = func(m protocol.Message) { fmt.Printf("%s  %s\n", time.Now().Format("15:04:05.000"), m.Raw) }
 	fmt.Println("listening; press keys on the pad (Ctrl-C to stop)")
 	for ev := range pad.Events() {
 		switch {
@@ -421,7 +433,7 @@ func lights(args []string) error {
 	if err != nil {
 		return err
 	}
-	pad := micro.New(dev)
+	pad := micro.New(dev, micro.Hooks{})
 	defer pad.Close()
 	select {
 	case <-waitConnected(pad):
@@ -574,9 +586,8 @@ func rawRPC(msgs []string) error {
 	if err != nil {
 		return err
 	}
-	pad := micro.New(dev)
+	pad := micro.New(dev, micro.Hooks{Raw: func(m protocol.Message) { fmt.Println("<-", string(m.Raw)) }})
 	defer pad.Close()
-	pad.Raw = func(m protocol.Message) { fmt.Println("<-", string(m.Raw)) }
 	select {
 	case <-waitConnected(pad):
 	case <-time.After(2 * time.Second):

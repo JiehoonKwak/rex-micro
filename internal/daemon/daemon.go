@@ -190,7 +190,7 @@ func Start(opts Options) error {
 		cfgPath:      cfgPath,
 		cfg:          cfg,
 		rex:          &rex.Client{Runner: opts.Runner, App: cfg.Rex.App, Logf: logger.Printf},
-		pad:          micro.New(opts.Device),
+		pad:          micro.New(opts.Device, micro.Hooks{}),
 		refresh:      make(chan struct{}, 1),
 		rewake:       make(chan struct{}, 1),
 		watchDone:    make(chan struct{}),

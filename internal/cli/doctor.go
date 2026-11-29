@@ -149,7 +149,7 @@ func doctor() int {
 	} else if dev, err := hid.Open(); err != nil {
 		c.fail("pad", err.Error())
 	} else {
-		pad := micro.New(dev)
+		pad := micro.New(dev, micro.Hooks{})
 		deadline := time.After(1500 * time.Millisecond)
 		connected := false
 	wait:
