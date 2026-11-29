@@ -238,7 +238,6 @@ type Client struct {
 
 	mu       sync.Mutex
 	resolved string
-	hostOf   map[string]string // block ID -> host label, from the last Watch emit
 }
 
 // on prefixes args with -S for a pane on another host.
@@ -247,13 +246,6 @@ func on(host string, args ...string) []string {
 		return args
 	}
 	return append([]string{"-S", host}, args...)
-}
-
-// host is the host a block was last seen on ("" for this Mac).
-func (c *Client) host(block string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.hostOf[block]
 }
 
 func (c *Client) run(stdin []byte, args ...string) ([]byte, error) {
@@ -420,13 +412,13 @@ func (c *Client) Watch(ctx context.Context, every time.Duration, refresh <-chan 
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }() // no rex process outlives the watch
-	m := &merger{c: c, emit: emit, byHost: map[string][]Pane{}}
+	m := &merger{emit: emit, byHost: map[string][]Pane{}}
 	wg.Add(1)
 	go func() { defer wg.Done(); c.followHosts(ctx, every, m) }()
 	c.mu.Lock()
 	pref := c.App
 	c.mu.Unlock()
-	return c.watchOne(ctx, "", pref, every, refresh, func(p []Pane) { m.publish("", p, true) })
+	return c.watchOne(ctx, "", pref, every, refresh, func(p []Pane) { m.publish("", p) })
 }
 
 // followHosts keeps one watcher per host in `rex hosts`, re-reading the list
@@ -499,12 +491,12 @@ func (c *Client) watchHost(ctx context.Context, host, label string, every time.D
 					p[i].ShownAt = time.Time{} // any client's sizing; must not decide what this Mac shows
 				}
 			}
-			m.publish(host, p, true)
+			m.publish(host, p)
 		})
 		if ctx.Err() != nil {
 			return
 		}
-		m.publish(host, nil, false) // its panes are gone until it answers again
+		m.publish(host, nil) // its panes are gone until it answers again
 		if err != nil && err.Error() != reported && c.Logf != nil {
 			c.Logf("rex host %s: %v", host, err)
 			reported = err.Error()
@@ -519,7 +511,6 @@ func (c *Client) watchHost(ctx context.Context, host, label string, every time.D
 // merger combines the servers' snapshots into one list, this Mac's first,
 // with session numbers continuing from server to server.
 type merger struct {
-	c      *Client
 	emit   func([]Pane)
 	mu     sync.Mutex
 	order  []string // host labels after this Mac
@@ -532,30 +523,12 @@ func (m *merger) setOrder(hosts []string) {
 	m.mu.Unlock()
 }
 
-// publish records a server's panes and emits the merged list. A server that
-// went away (ok false) keeps its blocks' host routes, so an action already
-// queued for one of them still goes to that host, not to this Mac.
-func (m *merger) publish(host string, panes []Pane, ok bool) {
+// publish records a server's panes (none while it does not answer) and
+// emits the merged list. Each pane carries its Host, which actions on it use.
+func (m *merger) publish(host string, panes []Pane) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.byHost[host] = panes
-	m.c.mu.Lock()
-	if m.c.hostOf == nil {
-		m.c.hostOf = map[string]string{}
-	}
-	if ok {
-		seen := map[string]bool{}
-		for _, p := range panes {
-			seen[p.Block] = true
-			m.c.hostOf[p.Block] = host
-		}
-		for b, h := range m.c.hostOf {
-			if h == host && !seen[b] {
-				delete(m.c.hostOf, b) // closed
-			}
-		}
-	}
-	m.c.mu.Unlock()
 	var all []Pane
 	offset := 0
 	for _, h := range append([]string{""}, m.order...) {
@@ -573,13 +546,6 @@ func (m *merger) publish(host string, panes []Pane, ok bool) {
 
 // drop forgets a host that left `rex hosts`.
 func (m *merger) drop(host string) {
-	m.c.mu.Lock()
-	for b, h := range m.c.hostOf {
-		if h == host {
-			delete(m.c.hostOf, b)
-		}
-	}
-	m.c.mu.Unlock()
 	m.mu.Lock()
 	delete(m.byHost, host)
 	m.mu.Unlock()
@@ -713,19 +679,24 @@ func (c *Client) Show(p Pane) error {
 	return err
 }
 
-// Zoom sets a block's zoom.
-func (c *Client) Zoom(block string, zoom bool) error {
+// The actions on one pane go to the server the pane is on (its Host, as the
+// snapshot the action was chosen from had it), even when the host has left
+// the snapshots since: a block ID names a pane on one server only.
+
+// Zoom sets a pane's zoom.
+func (c *Client) Zoom(p Pane, zoom bool) error {
 	flag := "--off"
 	if zoom {
 		flag = "--on"
 	}
-	_, err := c.run(nil, on(c.host(block), "zoom", block, flag)...)
+	_, err := c.run(nil, on(p.Host, "zoom", p.Block, flag)...)
 	return err
 }
 
-// SendKeys sends key presses to a block, or to the app's focused pane when block is "".
-func (c *Client) SendKeys(block string, keys ...string) error {
-	if block == "" {
+// SendKeys sends key presses to a pane, or to the app's focused pane when
+// p has no Block.
+func (c *Client) SendKeys(p Pane, keys ...string) error {
+	if p.Block == "" {
 		for _, k := range keys {
 			if err := c.Perform("pane.send_key", map[string]string{"key": k}); err != nil {
 				return err
@@ -733,13 +704,13 @@ func (c *Client) SendKeys(block string, keys ...string) error {
 		}
 		return nil
 	}
-	_, err := c.run(nil, on(c.host(block), append([]string{"send-key", "-b", block}, keys...)...)...)
+	_, err := c.run(nil, on(p.Host, append([]string{"send-key", "-b", p.Block}, keys...)...)...)
 	return err
 }
 
-// SendText types text into a block.
-func (c *Client) SendText(block, text string) error {
-	_, err := c.run(nil, on(c.host(block), "send", "-b", block, text)...)
+// SendText types text into a pane.
+func (c *Client) SendText(p Pane, text string) error {
+	_, err := c.run(nil, on(p.Host, "send", "-b", p.Block, text)...)
 	return err
 }
 

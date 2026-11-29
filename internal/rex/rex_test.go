@@ -226,10 +226,10 @@ func TestWatchFollowsEveryHost(t *testing.T) {
 	if err := c.Show(local); err != nil || !h.has(`do - --args {"app":"","block":"b1","host":"","session":"s1","window":"w1"}`) {
 		t.Fatalf("show local: %v, calls = %v", err, h.calls)
 	}
-	_ = c.SendKeys("r1", "y")
-	_ = c.SendText("r1", "go")
-	_ = c.Zoom("r1", true)
-	_ = c.SendKeys("b1", "y")
+	_ = c.SendKeys(m1, "y")
+	_ = c.SendText(m1, "go")
+	_ = c.Zoom(m1, true)
+	_ = c.SendKeys(local, "y")
 	for _, want := range []string{"-S M1 send-key -b r1 y", "-S M1 send -b r1 go", "-S M1 zoom r1 --on", "send-key -b b1 y"} {
 		if !h.has(want) {
 			t.Fatalf("missing %q in %v", want, h.calls)
@@ -237,19 +237,25 @@ func TestWatchFollowsEveryHost(t *testing.T) {
 	}
 }
 
-// A host's watcher dropping must not reroute an action already queued for
-// one of its panes to this Mac; a fresh snapshot without the pane does.
-func TestHostRoutesSurviveADisconnect(t *testing.T) {
-	c := &Client{}
-	m := &merger{c: c, emit: func([]Pane) {}, byHost: map[string][]Pane{}, order: []string{"M1"}}
-	m.publish("M1", []Pane{{Block: "r1"}, {Block: "r2"}}, true)
-	m.publish("M1", nil, false)
-	if c.host("r1") != "M1" {
-		t.Fatalf("route lost on disconnect")
-	}
-	m.publish("M1", []Pane{{Block: "r2"}}, true)
-	if c.host("r1") != "" || c.host("r2") != "M1" {
-		t.Fatalf("routes after r1 closed: r1=%q r2=%q", c.host("r1"), c.host("r2"))
+// An action queued for a host's pane goes to that host even when the host
+// has stopped answering or left `rex hosts` before it runs, never to this
+// Mac: the pane it was chosen from carries the host.
+func TestQueuedActionKeepsItsHost(t *testing.T) {
+	h := &hosts{}
+	c := &Client{Runner: h}
+	var shown []Pane
+	m := &merger{emit: func(p []Pane) { shown = p }, byHost: map[string][]Pane{}, order: []string{"M1"}}
+	m.publish("M1", []Pane{{Block: "r1", App: "codex"}})
+	queued := shown[0]
+	m.publish("M1", nil) // stopped answering
+	m.drop("M1")         // and left `rex hosts`
+	_ = c.SendText(queued, "go")
+	_ = c.SendKeys(queued, "y")
+	_ = c.Zoom(queued, true)
+	for _, want := range []string{"-S M1 send -b r1 go", "-S M1 send-key -b r1 y", "-S M1 zoom r1 --on"} {
+		if !h.has(want) {
+			t.Fatalf("missing %q in %v", want, h.calls)
+		}
 	}
 }
 
