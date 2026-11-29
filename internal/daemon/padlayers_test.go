@@ -15,6 +15,7 @@ import (
 	"github.com/JiehoonKwak/rex-micro/internal/hid"
 	"github.com/JiehoonKwak/rex-micro/internal/micro"
 	"github.com/JiehoonKwak/rex-micro/internal/padmap"
+	"github.com/JiehoonKwak/rex-micro/internal/protocol"
 )
 
 // deafPad takes keymap reads and writes but never confirms a layer notice.
@@ -85,6 +86,32 @@ func TestQuickTouchesFollowTheLastOne(t *testing.T) {
 	d.onPadLayer(3)
 	if got := d.eng.Layer(); got != 2 {
 		t.Fatalf("engine layer = %d after touching to the third layer, want 2", got)
+	}
+}
+
+// A touch can fire a waiting tap that switches the layer again: a poll that
+// still shows the touched layer must not undo that newer switch.
+func TestTouchThatFiresALayerSwitchIsNotUndone(t *testing.T) {
+	cfg, err := config.Parse("[pad]\nlayers = \"sync\"\n[[layer]]\nname = \"agents\"\n[layer.keys]\nACT06 = { press = { builtin = \"layer.next\" }, double = { key = \"x\" } }\n[[layer]]\nname = \"layout\"\n[[layer]]\nname = \"review\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfg: cfg, padTell: make(chan int, 1), padSeen: make(chan int, 1)}
+	d.eng = engine.New(cfg, nil, nil, nil)
+	d.eng.OnLayer = d.tellPad
+	d.padSynced, d.status.Connected = true, true
+	d.updatePadOn()
+	now := time.Now()
+	d.eng.Input(protocol.Input{Kind: protocol.InputKey, Key: "ACT06", Down: true}, now)
+	d.eng.Input(protocol.Input{Kind: protocol.InputKey, Key: "ACT06"}, now) // waits for a double
+	// Touched to the second layer; the tap's layer.next fires on top.
+	d.onPadLayer(2)
+	if got := d.eng.Layer(); got != 2 {
+		t.Fatalf("engine layer = %d after the touch and the tap, want 2", got)
+	}
+	d.onPadLayer(2) // polled before the pad showed the third layer
+	if got := d.eng.Layer(); got != 2 {
+		t.Fatalf("an old poll switched the engine back to %d", got)
 	}
 }
 
