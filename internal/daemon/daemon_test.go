@@ -244,6 +244,15 @@ func TestPauseEndsWhenClientDisconnects(t *testing.T) {
 	if !st.Paused {
 		t.Fatal("not paused")
 	}
+	// Only the pausing client's hang-up resumes; a "resume" another client
+	// sends is an unknown command, answered like any other.
+	var reply map[string]string
+	if err := Call("resume", &reply); err != nil || reply["error"] == "" {
+		t.Fatalf("resume from another client: reply %v, err %v", reply, err)
+	}
+	if _ = Call("status", &st); !st.Paused {
+		t.Fatal("another client's resume ended the pause")
+	}
 	release() // same as the client process exiting: the socket closes
 	eventually(t, "resume", func() bool { var s Status; return Call("status", &s) == nil && !s.Paused })
 }

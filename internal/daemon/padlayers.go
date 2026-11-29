@@ -121,8 +121,13 @@ func (d *daemon) onPadLost(err error) {
 
 // syncPad has the worker bring the pad's keymap in line with the config. It
 // runs when the pad connects and on every reload; with nothing to change it
-// only reads the keymap.
+// only reads the keymap. While paused it waits for the resume.
 func (d *daemon) syncPad() {
+	if d.pauses > 0 {
+		d.padResync = true
+		return
+	}
+	d.padResync = false
 	d.padGen++
 	d.padSynced = false
 	d.status.PadLayers = "syncing"
@@ -159,9 +164,9 @@ func (d *daemon) updatePadOn() {
 	d.padOn.Store(d.padSynced && d.status.Connected && d.pauses == 0)
 }
 
-// tellPad shows layer i on the pad.
+// tellPad shows layer i on the pad; while paused, the resume does.
 func (d *daemon) tellPad(i int) {
-	if !d.padSynced {
+	if !d.padSynced || d.pauses > 0 {
 		return
 	}
 	d.padWant, d.padToldAt = i, time.Now()
