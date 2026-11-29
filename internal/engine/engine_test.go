@@ -32,13 +32,21 @@ func (r *recorder) Perform(a string, args map[string]string) error {
 	r.calls = append(r.calls, fmt.Sprintf("perform %s %v", a, args))
 	return nil
 }
-func (r *recorder) SendKeys(b string, k []string) error {
-	r.calls = append(r.calls, fmt.Sprintf("keys %q %s", b, strings.Join(k, ",")))
+func (r *recorder) SendKeys(p rex.Pane, k []string) error {
+	r.calls = append(r.calls, fmt.Sprintf("keys %q %s", p.Block, strings.Join(k, ","))+on(p))
 	return nil
 }
-func (r *recorder) SendText(b, t string) error {
-	r.calls = append(r.calls, fmt.Sprintf("text %q %q", b, t))
+func (r *recorder) SendText(p rex.Pane, t string) error {
+	r.calls = append(r.calls, fmt.Sprintf("text %q %q", p.Block, t)+on(p))
 	return nil
+}
+
+// on names the host of a pane on another server.
+func on(p rex.Pane) string {
+	if p.Host == "" {
+		return ""
+	}
+	return " on " + p.Host
 }
 func (r *recorder) CLI(a []string) error {
 	r.calls = append(r.calls, "cli "+strings.Join(a, " "))
@@ -738,7 +746,7 @@ func TestShellEnvNamesTheSelectedAgentAsPressed(t *testing.T) {
 	for _, f := range queue {
 		f()
 	}
-	if r.calls[0] != `keys "b1" y` {
+	if r.calls[0] != `keys "b1" y on BV` { // on the host the pane was on
 		t.Fatalf("the agent target went to %q", r.calls[0])
 	}
 	got := strings.Join(r.env, "\n")

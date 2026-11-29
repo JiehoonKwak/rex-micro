@@ -27,8 +27,10 @@ import (
 type Executor interface {
 	Show(p rex.Pane, zoom bool) error
 	Perform(action string, args map[string]string) error
-	SendKeys(block string, keys []string) error
-	SendText(block, text string) error
+	// SendKeys and SendText act on the pane p, on its host; SendKeys with no
+	// Block sends to the pane focused in the Rex app.
+	SendKeys(p rex.Pane, keys []string) error
+	SendText(p rex.Pane, text string) error
 	CLI(args []string) error
 	// Shortcut sends a key combination such as "cmd+shift+]" to the front
 	// app, but only while app and program (in front when the key was
@@ -685,24 +687,25 @@ func (e *Engine) do(name string, a *config.Action) bool {
 		action, args := a.Action, a.Args
 		e.effect(name, func() error { return e.exec.Perform(action, args) })
 	case "key":
-		block, keys := "", []string(a.Key) // "" = the pane focused in the Rex app
+		var to rex.Pane // none: the pane focused in the Rex app
+		keys := []string(a.Key)
 		if a.Target == "agent" {
 			p := e.cur.target
 			if p == nil {
 				e.logf("%s: no agent pane to send %v to; skipped", name, keys)
 				return false
 			}
-			block = p.Block
+			to = *p
 		}
-		e.effect(name, func() error { return e.exec.SendKeys(block, keys) })
+		e.effect(name, func() error { return e.exec.SendKeys(to, keys) })
 	case "text":
 		p := e.cur.target // text always goes to the selected agent pane
 		if p == nil {
 			e.logf("%s: no agent pane to type into; skipped", name)
 			return false
 		}
-		block, text := p.Block, a.Text
-		e.effect(name, func() error { return e.exec.SendText(block, text) })
+		to, text := *p, a.Text
+		e.effect(name, func() error { return e.exec.SendText(to, text) })
 	case "shortcut":
 		combo, app, program := a.Shortcut, e.cur.app, e.cur.program
 		if d := gestureAction(e.cur.binding, "down"); e.gesture == "up" && d != nil && d.Shortcut == combo {

@@ -222,13 +222,13 @@ func (x executor) Show(p rex.Pane, zoom bool) error {
 		return err
 	}
 	if zoom {
-		return x.rex.Zoom(p.Block, true)
+		return x.rex.Zoom(p, true)
 	}
 	return nil
 }
 func (x executor) Perform(a string, args map[string]string) error { return x.rex.Perform(a, args) }
-func (x executor) SendKeys(b string, k []string) error            { return x.rex.SendKeys(b, k...) }
-func (x executor) SendText(b, t string) error                     { return x.rex.SendText(b, t) }
+func (x executor) SendKeys(p rex.Pane, k []string) error          { return x.rex.SendKeys(p, k...) }
+func (x executor) SendText(p rex.Pane, t string) error            { return x.rex.SendText(p, t) }
 func (x executor) CLI(a []string) error                           { return x.rex.CLI(a...) }
 
 // shellBase is the daemon's environment without what describes something
