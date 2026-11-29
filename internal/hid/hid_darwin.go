@@ -130,6 +130,13 @@ type darwinDevice struct {
 	handle cgo.Handle
 	ctx    *C.hidCtx
 
+	// Events wait in queue for pump, which hands them to events in order.
+	qmu    sync.Mutex
+	queue  []Event
+	wake   chan struct{} // one slot: the queue has events
+	quit   chan struct{} // closed by Close
+	pumped chan struct{} // closed when pump has returned
+
 	mu      sync.Mutex
 	sendMu  sync.Mutex
 	pads    []padRef
@@ -142,11 +149,9 @@ type darwinDevice struct {
 // Open starts watching for the pad. It succeeds even when no pad is plugged
 // in; a Connected event arrives when one appears.
 func Open() (Device, error) {
-	d := &darwinDevice{
-		events: make(chan Event, 256),
-		ctx:    (*C.hidCtx)(C.calloc(1, C.size_t(unsafe.Sizeof(C.hidCtx{})))),
-		done:   make(chan struct{}),
-	}
+	d := newDarwinDevice()
+	d.ctx = (*C.hidCtx)(C.calloc(1, C.size_t(unsafe.Sizeof(C.hidCtx{}))))
+	d.done = make(chan struct{})
 	d.handle = cgo.NewHandle(d)
 	d.started = make(chan error, 1)
 	go func() {
@@ -157,6 +162,7 @@ func Open() (Device, error) {
 	}()
 	if err := <-d.started; err != nil {
 		<-d.done
+		d.stopPump()
 		d.handle.Delete()
 		C.free(unsafe.Pointer(d.ctx))
 		return nil, err
@@ -217,6 +223,7 @@ func (d *darwinDevice) Close() error {
 	d.mu.Unlock()
 	C.hidStop(d.ctx)
 	<-d.done
+	d.stopPump()
 	d.mu.Lock()
 	for _, p := range d.pads {
 		C.hidRelease(C.uintptr_t(p.ref))
@@ -241,11 +248,60 @@ func (d *darwinDevice) pick() *padRef {
 	return best
 }
 
-func (d *darwinDevice) emit(e Event) {
-	select {
-	case d.events <- e:
-	default: // never block the run loop; a slow consumer drops reports
+func newDarwinDevice() *darwinDevice {
+	d := &darwinDevice{
+		events: make(chan Event, 256),
+		wake:   make(chan struct{}, 1),
+		quit:   make(chan struct{}),
+		pumped: make(chan struct{}),
 	}
+	go d.pump()
+	return d
+}
+
+// emit queues an event without waiting, so the run loop never blocks on a
+// slow consumer, and drops nothing: a lost key-up would leave a key held,
+// and a lost Disconnected would keep held keys (push-to-talk) down. The
+// consumer is the daemon's loop, whose stalls (pad writes) are bounded, so
+// the queue drains.
+func (d *darwinDevice) emit(e Event) {
+	d.qmu.Lock()
+	d.queue = append(d.queue, e)
+	d.qmu.Unlock()
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pump hands queued events to the consumer in order until stopPump.
+func (d *darwinDevice) pump() {
+	defer close(d.pumped)
+	for {
+		select {
+		case <-d.wake:
+		case <-d.quit:
+			return
+		}
+		d.qmu.Lock()
+		q := d.queue
+		d.queue = nil
+		d.qmu.Unlock()
+		for _, e := range q {
+			select {
+			case d.events <- e:
+			case <-d.quit:
+				return
+			}
+		}
+	}
+}
+
+// stopPump ends pump and waits for it; events still queued are dropped, as
+// the device is closing.
+func (d *darwinDevice) stopPump() {
+	close(d.quit)
+	<-d.pumped
 }
 
 //export goHIDOpened
