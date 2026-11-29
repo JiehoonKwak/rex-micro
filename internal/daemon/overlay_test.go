@@ -103,3 +103,37 @@ name = "browser"
 		t.Fatal("release did not hide the overlay")
 	}
 }
+
+// A config saved while the keys are up redraws them with the new bindings.
+func TestKeysOverlayRedrawsOnReload(t *testing.T) {
+	text := "[[layer]]\nname = \"agents\"\n[layer.keys]\nENC_CLK = { press = { builtin = \"none\" }, hold = { builtin = \"keys.show\" } }\n"
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfgPath: path, cfg: cfg, keysOut: make(chan string, 1)}
+	d.eng = engine.New(cfg, nil, nil, nil)
+	d.eng.OnLayer, d.eng.OnKeys = d.onLayer, d.onKeys
+	now := time.Now()
+	d.eng.Input(protocol.Input{Kind: protocol.InputKey, Key: "ENC_CLK", Down: true}, now)
+	d.eng.Advance(now.Add(time.Second))
+	<-d.keysOut
+	if err := os.WriteFile(path, []byte(text+"ACT07 = { key = \"q\", label = \"Quit pager\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reload(d.logger); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case p := <-d.keysOut:
+		if !strings.Contains(p, "Quit pager") {
+			t.Fatal("the redrawn overlay lacks the new binding")
+		}
+	default:
+		t.Fatal("the overlay kept the page from before the reload")
+	}
+}
