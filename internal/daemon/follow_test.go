@@ -3,9 +3,15 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"sync"
 	"testing"
+
+	"github.com/JiehoonKwak/rex-micro/internal/agents"
+	"github.com/JiehoonKwak/rex-micro/internal/config"
+	"github.com/JiehoonKwak/rex-micro/internal/engine"
+	"github.com/JiehoonKwak/rex-micro/internal/rex"
 )
 
 // streamRex streams like the real rex CLI: the first watch fails at once
@@ -56,5 +62,29 @@ func TestRexWatcherRestartsOnReloadAndStopsWithTheDaemon(t *testing.T) {
 	stop()
 	if _, r := rx.state(); r != 0 {
 		t.Fatal("the rex watcher outlived the daemon")
+	}
+}
+
+// When this Mac's Rex stops answering (it quit or crashed), the Agent Keys
+// show no agents and stand for no panes, as a host that stops answering
+// does. When it answers again, each agent is back on the key it had.
+func TestAgentKeysEmptyWhileRexIsGone(t *testing.T) {
+	cfg, _ := config.Parse("")
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfg: cfg, rex: &rex.Client{Runner: &fakeRex{}}}
+	d.eng = engine.New(cfg, nil, nil, nil)
+	a := rex.Pane{Block: "A", App: "claude-code", State: "blocked", SessionIndex: 2}
+	b := rex.Pane{Block: "B", App: "codex", State: "working", SessionIndex: 1}
+	d.onSnapshot(snapshot{panes: []rex.Pane{a}})
+	both := []rex.Pane{b, a} // B came later, in an earlier session
+	d.onSnapshot(snapshot{panes: both})
+	d.onSnapshot(snapshot{err: errors.New("rex stopped watching")})
+	for i := range agents.Keys {
+		if s := d.eng.AgentSlot(i); s.Pane != nil || s.State != "empty" {
+			t.Fatalf("Rex is gone but Agent Key %d shows %+v", i+1, s)
+		}
+	}
+	d.onSnapshot(snapshot{panes: both})
+	if p0, p1 := d.eng.AgentPane(0), d.eng.AgentPane(1); p0 == nil || p0.Block != "A" || p1 == nil || p1.Block != "B" {
+		t.Fatalf("after Rex returned the keys hold %v and %v, want A then B", p0, p1)
 	}
 }

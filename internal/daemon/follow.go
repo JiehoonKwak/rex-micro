@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/JiehoonKwak/rex-micro/internal/agents"
 	"github.com/JiehoonKwak/rex-micro/internal/config"
 	"github.com/JiehoonKwak/rex-micro/internal/rex"
 )
@@ -66,13 +67,22 @@ func (d *daemon) onSnapshot(s snapshot) {
 		}
 		d.status.RexErr = s.err.Error()
 		d.rex.ForgetApp()
-		return
+		// Rex quit or crashed: its panes are gone until it answers, as a
+		// host's are, so the Agent Keys go dark and target nothing. The
+		// assigner is left alone, so each agent gets its key back.
+		d.panes = nil
+		for i := range d.slots {
+			d.slots[i] = agents.Slot{State: "empty"}
+		}
+	} else {
+		d.status.RexErr = ""
+		d.panes = s.panes
+		d.slots = d.assigner.Assign(s.panes, d.cfg.Agents)
 	}
-	d.status.RexErr = ""
-	d.panes = s.panes
-	d.slots = d.assigner.Assign(s.panes, d.cfg.Agents)
 	d.eng.SetPanes(d.panes, d.slots)
-	d.followContext()
+	if s.err == nil {
+		d.followContext()
+	}
 	d.render(false)
 	if d.eng.KeysShown() {
 		d.onKeys(true) // an Agent Key's agent or message may have changed
