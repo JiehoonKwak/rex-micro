@@ -67,18 +67,12 @@ func (d *daemon) onSnapshot(s snapshot) {
 		}
 		d.status.RexErr = s.err.Error()
 		d.rex.ForgetApp()
-		// Rex quit or crashed: its panes are gone until it answers, as a
-		// host's are, so the Agent Keys go dark and target nothing. The
-		// assigner is left alone, so each agent gets its key back.
-		d.panes = nil
-		for i := range d.slots {
-			d.slots[i] = agents.Slot{State: "empty"}
-		}
+		d.panes = nil // Rex quit or crashed: its panes are gone until it answers, as a host's are
 	} else {
 		d.status.RexErr = ""
 		d.panes = s.panes
-		d.slots = d.assigner.Assign(s.panes, d.cfg.Agents)
 	}
+	d.assign()
 	d.eng.SetPanes(d.panes, d.slots)
 	if s.err == nil {
 		d.followContext()
@@ -86,6 +80,20 @@ func (d *daemon) onSnapshot(s snapshot) {
 	d.render(false)
 	if d.eng.KeysShown() {
 		d.onKeys(true) // an Agent Key's agent or message may have changed
+	}
+}
+
+// assign gives the Agent Keys their agents. While this Mac's Rex is not
+// answering they have none, so they go dark and target nothing; the
+// assigner is not asked then, so it keeps each agent's key for when Rex is
+// back.
+func (d *daemon) assign() {
+	if d.status.RexErr == "" {
+		d.slots = d.assigner.Assign(d.panes, d.cfg.Agents)
+		return
+	}
+	for i := range d.slots {
+		d.slots[i] = agents.Slot{State: "empty"}
 	}
 }
 

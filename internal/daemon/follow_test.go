@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -67,10 +68,18 @@ func TestRexWatcherRestartsOnReloadAndStopsWithTheDaemon(t *testing.T) {
 
 // When this Mac's Rex stops answering (it quit or crashed), the Agent Keys
 // show no agents and stand for no panes, as a host that stops answering
-// does. When it answers again, each agent is back on the key it had.
+// does. When it answers again, each agent is back on the key it had, a
+// config saved meanwhile included.
 func TestAgentKeysEmptyWhileRexIsGone(t *testing.T) {
-	cfg, _ := config.Parse("")
-	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfg: cfg, rex: &rex.Client{Runner: &fakeRex{}}}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[[layer]]\nname = \"base\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfgPath: path, cfg: cfg, rex: &rex.Client{Runner: &fakeRex{}}, asked: true}
 	d.eng = engine.New(cfg, nil, nil, nil)
 	a := rex.Pane{Block: "A", App: "claude-code", State: "blocked", SessionIndex: 2}
 	b := rex.Pane{Block: "B", App: "codex", State: "working", SessionIndex: 1}
@@ -82,6 +91,12 @@ func TestAgentKeysEmptyWhileRexIsGone(t *testing.T) {
 		if s := d.eng.AgentSlot(i); s.Pane != nil || s.State != "empty" {
 			t.Fatalf("Rex is gone but Agent Key %d shows %+v", i+1, s)
 		}
+	}
+	if err := d.reload(d.logger); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.eng.AgentSlot(0); s.Pane != nil {
+		t.Fatalf("a reload while Rex is gone gave Agent Key 1 %+v", s)
 	}
 	d.onSnapshot(snapshot{panes: both})
 	if p0, p1 := d.eng.AgentPane(0), d.eng.AgentPane(1); p0 == nil || p0.Block != "A" || p1 == nil || p1.Block != "B" {

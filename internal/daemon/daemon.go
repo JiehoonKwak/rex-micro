@@ -652,7 +652,7 @@ func (d *daemon) reload(logger *log.Logger) error {
 	d.eng.SetConfig(cfg)
 	d.warmKeys()
 	d.askTrust(logger)
-	d.slots = d.assigner.Assign(d.panes, cfg.Agents)
+	d.assign()
 	d.eng.SetPanes(d.panes, d.slots)
 	d.render(true)
 	if d.eng.KeysShown() {
