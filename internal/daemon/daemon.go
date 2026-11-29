@@ -551,6 +551,7 @@ func (d *daemon) render(force bool) {
 	if !force && bytes.Equal(msg, d.lastSent) {
 		return
 	}
+	d.lastSent = nil // a write that fails partway leaves the pad's lights unknown
 	if err := d.pad.Send(keys); err != nil {
 		d.status.LastErr = err.Error()
 		return
@@ -622,6 +623,9 @@ func (d *daemon) reload(logger *log.Logger) error {
 	d.slots = d.assigner.Assign(d.panes, cfg.Agents)
 	d.eng.SetPanes(d.panes, d.slots)
 	d.render(true)
+	if d.eng.KeysShown() {
+		d.onKeys(true) // the bindings it shows may have changed
+	}
 	if d.status.Firmware != "" && d.status.Connected {
 		d.syncPad()
 	}
