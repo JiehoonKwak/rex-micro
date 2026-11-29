@@ -858,6 +858,14 @@ func TestWaitingTapFiresWhenItsWaitIsCut(t *testing.T) {
 	press(e, "ACT06", t0)
 	press(e, "ACT09", t0.Add(100*time.Millisecond))
 	want(t, r, `keys "" a`, `keys "" u`)
+
+	// When the pad goes away, a held key's release goes before a waiting
+	// tap's press, so a slow press cannot hold up a push-to-talk stop.
+	e, r = setup(t, "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { press = { key = \"a\" }, double = { key = \"b\" } }\nMIC = { down = { shell = \"start\" }, up = { shell = \"stop\" } }\n")
+	e.Input(protocol.Input{Kind: protocol.InputKey, Key: "ACT10", Down: true}, t0)
+	press(e, "ACT06", t0.Add(100*time.Millisecond))
+	e.Reset()
+	want(t, r, "shell start", "shell stop", `keys "" a`)
 }
 
 // Taps that come due together fire oldest first, and one that switches the
@@ -910,6 +918,15 @@ func TestUpSkipsWithItsDown(t *testing.T) {
 		press(e, "ACT06", t0)
 		if ran := slices.Contains(r.calls, `keys "" enter`); ran != c.ran {
 			t.Errorf("down %s: up ran = %v, want %v (calls %q)", c.down, ran, c.ran, r.calls)
+		}
+	}
+	// An up that acts at once (a layer switch, the keys overlay) is skipped
+	// with its down as well.
+	for _, up := range []string{`{ builtin = "layer.next" }`, `{ builtin = "keys.show" }`} {
+		e, _ := setup(t, "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { down = { builtin = \"agent.show\" }, up = "+up+" }\n[[layer]]\nname = \"two\"\n")
+		press(e, "ACT06", t0) // no agent to show
+		if e.Layer() != 0 || e.KeysShown() {
+			t.Errorf("up %s ran after a skipped down: layer %d, keys shown %v", up, e.Layer(), e.KeysShown())
 		}
 	}
 }
