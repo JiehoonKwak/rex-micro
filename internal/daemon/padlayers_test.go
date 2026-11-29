@@ -3,12 +3,18 @@ package daemon
 import (
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/JiehoonKwak/rex-micro/internal/config"
 	"github.com/JiehoonKwak/rex-micro/internal/engine"
+	"github.com/JiehoonKwak/rex-micro/internal/hid"
 	"github.com/JiehoonKwak/rex-micro/internal/micro"
+	"github.com/JiehoonKwak/rex-micro/internal/padmap"
 )
 
 // deafPad takes keymap reads and writes but never confirms a layer notice.
@@ -120,4 +126,92 @@ func TestPausedDaemonIgnoresThePadLayer(t *testing.T) {
 	if d.padOn.Load() || d.eng.Layer() != 0 {
 		t.Fatalf("paused daemon followed the pad: polling=%v layer=%d", d.padOn.Load(), d.eng.Layer())
 	}
+}
+
+// recPad records the pad I/O the daemon does through padIO.
+type recPad struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (p *recPad) add(s string) { p.mu.Lock(); p.calls = append(p.calls, s); p.mu.Unlock() }
+func (p *recPad) got() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.calls)
+}
+func (p *recPad) ReadFile(string) (string, error) { p.add("fs.read"); return "", nil }
+func (p *recPad) WriteFile(string, string) error  { p.add("fs.writebin"); return nil }
+func (p *recPad) FocusApp(a string) error         { p.add("host.focused_app " + a); return nil }
+func (p *recPad) Status(time.Duration) (micro.Status, error) {
+	p.add("device.status")
+	return micro.Status{Version: "0.6.2", LayerIndex: 1}, nil
+}
+
+// While `rex-micro test` (or monitor, lights) holds a pause, the daemon sends
+// the pad nothing: no layer notice when the layer changes, no keymap sync on
+// a reload or a firmware reply, no device.status when the pad connects. The
+// last resume brings the pad back in line with what changed meanwhile.
+func TestPausedDaemonLeavesThePad(t *testing.T) {
+	text := "[pad]\nlayers = \"sync\"\n[[layer]]\nname = \"base\"\n[[layer]]\nname = \"two\"\n"
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad, dev := &recPad{}, &fakeDevice{events: make(chan hid.Event)}
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfgPath: path, cfg: cfg, padIO: pad, pad: micro.New(dev),
+		padTell: make(chan int, 1), padSeen: make(chan int, 1), padJobs: make(chan padJob, 1),
+		requests: make(chan request, 16), keysOut: make(chan string, 1)}
+	d.eng = engine.New(cfg, nil, nil, nil)
+	d.eng.OnLayer, d.eng.OnKeys = d.onLayer, d.onKeys
+	d.padSynced, d.status.Connected, d.status.Firmware = true, true, "0.6.2"
+	stop := make(chan struct{})
+	defer close(stop)
+	go d.padWorker(stop)
+
+	d.onRequest(request{Cmd: "pause", reply: make(chan any, 1), done: make(chan struct{})}, d.logger)
+	d.eng.SelectLayer(1) // e.g. the front app or the Rex program
+	if err := os.WriteFile(path, []byte(text+"[[layer]]\nname = \"three\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reload(d.logger); err != nil {
+		t.Fatal(err)
+	}
+	d.onRequest(request{fw: &micro.Status{Version: "0.6.2"}}, d.logger)
+	d.onPad(micro.Event{Disconnected: true}, d.logger) // unplugged and back during the test
+	d.onPad(micro.Event{Connected: true, Transport: "USB"}, d.logger)
+	time.Sleep(time.Second) // past the connect probe's first try
+	if got := append(pad.got(), dev.sent()...); len(got) > 0 {
+		t.Fatalf("paused daemon used the pad: %q", got)
+	}
+
+	d.onRequest(request{resume: true}, d.logger)
+	tell := "host.focused_app " + padmap.Link(1)
+	deadline := time.After(5 * time.Second)
+	for !slices.Contains(pad.got(), tell) {
+		select {
+		case r := <-d.requests: // the probe's reply, then the sync's result
+			d.onRequest(r, d.logger)
+		case <-time.After(20 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("after resume the pad got %q, want a probe, a keymap sync and %q", pad.got(), tell)
+		}
+	}
+	if got := pad.got(); got[0] != "device.status" || !slices.Contains(got, "fs.read") || len(dev.sent()) == 0 {
+		t.Fatalf("after resume the pad got %q and %d light messages", got, len(dev.sent()))
+	}
+
+	// With nothing else to redo, the resume tells the pad the layer the
+	// engine switched to meanwhile.
+	d.onRequest(request{Cmd: "pause", reply: make(chan any, 1), done: make(chan struct{})}, d.logger)
+	d.eng.SelectLayer(0)
+	n := len(pad.got())
+	d.onRequest(request{resume: true}, d.logger)
+	eventually(t, "the layer told after the resume", func() bool {
+		return slices.Contains(pad.got()[n:], "host.focused_app "+padmap.Link(0))
+	})
 }

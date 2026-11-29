@@ -48,6 +48,7 @@ type request struct {
 	fw      *micro.Status
 	pad     *padDone
 	padLost error // a layer notice the pad never took
+	resume  bool  // a pausing client hung up
 	reply   chan any
 	done    chan struct{} // closed when a pausing client disconnects
 }
@@ -132,6 +133,8 @@ type daemon struct {
 	padToldAt time.Time
 	padWant   int     // the layer last sent to the pad
 	padIO     padPort // the pad, as the worker uses it
+	padProbe  bool    // the pad connected while paused; ask its firmware on resume
+	padResync bool    // a keymap sync was put off by a pause
 
 	// The keys overlay (overlay.go).
 	keys     keysView
@@ -396,23 +399,7 @@ func (d *daemon) onPad(ev micro.Event, logger *log.Logger) {
 	switch {
 	case ev.Connected:
 		d.status.Connected, d.status.Transport = true, ev.Transport
-		go func() {
-			// The pad can miss a request sent the instant it enumerates; retry.
-			var st micro.Status
-			var err error
-			for try := 0; try < 4; try++ {
-				time.Sleep(time.Duration(300+700*try) * time.Millisecond)
-				if st, err = d.pad.Status(1500 * time.Millisecond); err == nil {
-					break
-				}
-			}
-			if err != nil {
-				logger.Printf("pad connected over %s but did not answer device.status: %v", ev.Transport, err)
-				return
-			}
-			logger.Printf("pad connected over %s, firmware %s", ev.Transport, st.Version)
-			d.requests <- request{fw: &st}
-		}()
+		d.probePad()
 		d.lastSent = nil
 		d.render(true)
 	case ev.Disconnected:
@@ -430,6 +417,78 @@ func (d *daemon) onPad(ev micro.Event, logger *log.Logger) {
 		d.status.Foreign = now.Format(time.RFC3339)
 	case ev.Input != nil:
 		d.onInput(*ev.Input)
+	}
+}
+
+// probePad asks the pad for its firmware off the loop; the reply syncs its
+// keymap. While paused it waits for the resume.
+func (d *daemon) probePad() {
+	if d.pauses > 0 {
+		d.padProbe = true
+		return
+	}
+	d.padProbe = false
+	transport := d.status.Transport
+	go func() {
+		// The pad can miss a request sent the instant it enumerates; retry.
+		var st micro.Status
+		var err error
+		for try := 0; try < 4; try++ {
+			time.Sleep(time.Duration(300+700*try) * time.Millisecond)
+			if st, err = d.padIO.Status(1500 * time.Millisecond); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			d.logger.Printf("pad connected over %s but did not answer device.status: %v", transport, err)
+			return
+		}
+		d.logger.Printf("pad connected over %s, firmware %s", transport, st.Version)
+		d.requests <- request{fw: &st}
+	}()
+}
+
+// pause stops the daemon acting on the pad for a client such as
+// `rex-micro test`: inputs are ignored and the pad gets nothing, neither
+// lights, layer notices, keymap syncs nor polls. Pad I/O that waited for the
+// worker is dropped and redone by the last resume; one the worker already
+// began finishes.
+func (d *daemon) pause() {
+	if d.pauses == 0 {
+		d.eng.Reset()
+	}
+	d.pauses++
+	d.updatePadOn()
+	select {
+	case <-d.padJobs:
+		d.padResync = true
+	default:
+	}
+	select {
+	case <-d.padTell:
+	default:
+	}
+}
+
+// resume ends one client's pause. The last one brings the pad back in line
+// with what changed meanwhile: lights, firmware and keymap, and its layer.
+func (d *daemon) resume() {
+	if d.pauses == 0 {
+		return
+	}
+	d.pauses--
+	d.updatePadOn()
+	if d.pauses > 0 || !d.status.Connected {
+		return
+	}
+	d.render(true)
+	switch {
+	case d.padProbe:
+		d.probePad()
+	case d.padResync:
+		d.syncPad()
+	default:
+		d.tellPad(d.eng.Layer()) // the client may have changed the pad's layer
 	}
 }
 
@@ -593,21 +652,11 @@ func (d *daemon) onRequest(r request, logger *log.Logger) {
 	case r.Cmd == "press":
 		d.onPress(r)
 	case r.Cmd == "pause":
-		if d.pauses == 0 {
-			d.eng.Reset()
-		}
-		d.pauses++
-		d.updatePadOn()
+		d.pause()
 		r.reply <- map[string]string{"ok": "paused"}
-		go func() { <-r.done; d.requests <- request{Cmd: "resume"} }()
-	case r.Cmd == "resume":
-		if d.pauses > 0 {
-			d.pauses--
-		}
-		if d.pauses == 0 {
-			d.render(true)
-		}
-		d.updatePadOn()
+		go func() { <-r.done; d.requests <- request{resume: true} }()
+	case r.resume:
+		d.resume()
 	case r.pad != nil:
 		d.onPadDone(r.pad)
 	case r.padLost != nil:
