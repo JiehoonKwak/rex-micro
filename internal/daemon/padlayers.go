@@ -191,5 +191,9 @@ func (d *daemon) onPadLayer(index int) {
 		return
 	}
 	d.eng.SelectLayer(i) // OnLayer sends it back to the pad, which already shows it
-	d.padToldAt = time.Time{}
+	if d.padWant == i {
+		// Landed. A tap the switch fired may have switched again; that newer
+		// notice keeps its settle time, or an old poll would undo it.
+		d.padToldAt = time.Time{}
+	}
 }
