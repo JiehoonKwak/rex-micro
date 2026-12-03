@@ -13,6 +13,7 @@ const (
 	CodexMicroProductID    = 0x8360
 	CreatorMicro2ProductID = 0x8298
 	VendorUsagePage        = 0xFF00
+	VendorUsage            = 0x01
 	ReportID               = 6
 
 	TransportUSB = "USB"
@@ -76,8 +77,8 @@ type Device interface {
 // outputReport adapts the protocol frame to a device's USB report descriptor.
 // Creator Micro 2 includes the numbered report ID in the output buffer; Codex
 // Micro omits it over USB. BLE frames already start with the report ID.
-func outputReport(productID int, report []byte) []byte {
-	if productID == CreatorMicro2ProductID && (len(report) == 0 || report[0] != ReportID) {
+func outputReport(productID int, transport string, report []byte) []byte {
+	if productID == CreatorMicro2ProductID && transport != TransportBLE && (len(report) == 0 || report[0] != ReportID) {
 		return append([]byte{ReportID}, report...)
 	}
 	return report

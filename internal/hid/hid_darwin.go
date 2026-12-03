@@ -46,12 +46,16 @@ static void setInt(CFMutableDictionaryRef d, CFStringRef key, int v) {
 	CFRelease(n);
 }
 
-static CFMutableDictionaryRef deviceMatch(int vid, int pid, int usagePage) {
+static CFMutableDictionaryRef deviceMatch(int vid, int pid, int usagePage, int usage) {
 	CFMutableDictionaryRef m = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	setInt(m, CFSTR(kIOHIDVendorIDKey), vid);
 	setInt(m, CFSTR(kIOHIDProductIDKey), pid);
-	setInt(m, CFSTR(kIOHIDPrimaryUsagePageKey), usagePage);
+	// Match against DeviceUsagePairs rather than PrimaryUsagePage: on macOS,
+	// Codex Micro (USB and BLE) and Creator Micro 2 (BLE) expose one keyboard-
+	// primary IOHIDDevice with the 0xFF00 vendor channel as a secondary collection.
+	setInt(m, CFSTR(kIOHIDDeviceUsagePageKey), usagePage);
+	setInt(m, CFSTR(kIOHIDDeviceUsageKey), usage);
 	return m;
 }
 
@@ -62,12 +66,12 @@ typedef struct {
 
 // hidRun creates the manager, schedules it on this thread's run loop and runs
 // the loop until hidStop. It returns the IOHIDManagerOpen result if opening fails.
-static IOReturn hidRun(hidCtx *c, uintptr_t h, int vid, int codexPid, int creatorPid, int usagePage) {
+static IOReturn hidRun(hidCtx *c, uintptr_t h, int vid, int codexPid, int creatorPid, int usagePage, int usage) {
 	c->loop = CFRunLoopGetCurrent();
 	CFRetain(c->loop);
 	c->mgr = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
-	CFMutableDictionaryRef codex = deviceMatch(vid, codexPid, usagePage);
-	CFMutableDictionaryRef creator = deviceMatch(vid, creatorPid, usagePage);
+	CFMutableDictionaryRef codex = deviceMatch(vid, codexPid, usagePage, usage);
+	CFMutableDictionaryRef creator = deviceMatch(vid, creatorPid, usagePage, usage);
 	const void *matches[] = { codex, creator };
 	CFArrayRef matchList = CFArrayCreate(kCFAllocatorDefault, matches, 2, &kCFTypeArrayCallBacks);
 	IOHIDManagerSetDeviceMatchingMultiple(c->mgr, matchList);
@@ -170,7 +174,7 @@ func Open() (Device, error) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		defer close(d.done)
-		C.hidRun(d.ctx, C.uintptr_t(d.handle), VendorID, CodexMicroProductID, CreatorMicro2ProductID, VendorUsagePage)
+		C.hidRun(d.ctx, C.uintptr_t(d.handle), VendorID, CodexMicroProductID, CreatorMicro2ProductID, VendorUsagePage, VendorUsage)
 	}()
 	if err := <-d.started; err != nil {
 		<-d.done
@@ -213,8 +217,9 @@ func (d *darwinDevice) Send(frame func(transport string) [][]byte) error {
 	C.hidRetain(C.uintptr_t(cur.ref))
 	d.mu.Unlock()
 	defer C.hidRelease(C.uintptr_t(cur.ref))
-	for _, report := range frame(transportOf(cur)) {
-		report = outputReport(cur.productID, report)
+	transport := transportOf(cur)
+	for _, report := range frame(transport) {
+		report = outputReport(cur.productID, transport, report)
 		buf := C.CBytes(report)
 		r := C.hidWrite(C.uintptr_t(cur.ref), (*C.uint8_t)(buf), C.long(len(report)))
 		C.free(buf)
