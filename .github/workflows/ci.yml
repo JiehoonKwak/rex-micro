@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
       - name: Check nothing personal or secret is tracked
         run: scripts/check-public.sh
-      - uses: zizmorcore/zizmor-action@v0.8.1
+      - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           advanced-security: false
           annotations: true
