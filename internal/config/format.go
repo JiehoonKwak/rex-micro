@@ -93,6 +93,9 @@ func (a *Action) TOML() string {
 	if a.Text != "" {
 		f = append(f, "text = "+Quote(a.Text))
 	}
+	if a.Submit {
+		f = append(f, "submit = true")
+	}
 	if len(a.Rex) > 0 {
 		f = append(f, "rex = "+list(a.Rex))
 	}

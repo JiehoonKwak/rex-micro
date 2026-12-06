@@ -355,7 +355,7 @@ func TestWatchScriptStaysAttachedAndPrintsOnChange(t *testing.T) {
 	}
 	c := &Client{}
 	w := runScript(t, c.script(10*time.Second))
-	for _, want := range []string{"session_view_changed", "terminal.program_status_changed", "terminal.size_changed", "terminal.process_changed", "session_moved"} {
+	for _, want := range []string{"session_view_changed", "terminal.program_status_changed", "terminal.size_changed", "block_owner_changed", "hosts_changed", "terminal.process_changed", "session_moved"} {
 		if !slices.Contains(w.events, want) {
 			t.Fatalf("watcher does not listen for %s: %v", want, w.events)
 		}
@@ -395,6 +395,35 @@ func TestWatchScriptStaysAttachedAndPrintsOnChange(t *testing.T) {
 	}
 	if panes, _ = parsePanes([]byte(w.printed[2])); panes[0].Session != "sB" || panes[0].SessionIndex != 1 {
 		t.Fatalf("after move: %+v", panes[0])
+	}
+	// Block ownership changed: the handler must refresh the snapshot so
+	// ownership/sizing updates without waiting for the fallback poll.
+	sizeB := fakeServer["size:bB"]
+	defer func() { fakeServer["size:bB"] = sizeB }()
+	fakeServer["size:bB"] = map[string]any{"desired": []any{
+		map[string]any{"client_id": "client:app", "updated_at": "2026-11-06T00:00:20Z"},
+	}}
+	before = len(w.timers)
+	w.handlers["block_owner_changed"]()
+	if len(w.timers) != before+1 {
+		t.Fatal("block_owner_changed started no refresh")
+	}
+	w.timers[before]()
+	if len(w.printed) != 6 {
+		t.Fatalf("no snapshot after block_owner_changed: %q", w.printed)
+	}
+	if panes, _ = parsePanes([]byte(w.printed[4])); Current(panes) == nil || Current(panes).Block != "bB" {
+		t.Fatalf("after block_owner_changed: current = %+v", Current(panes))
+	}
+	// hosts_changed emits a lightweight event line immediately without waiting
+	// for a debounce timer.
+	beforeTimers := len(w.timers)
+	w.handlers["hosts_changed"]()
+	if len(w.timers) != beforeTimers {
+		t.Fatal("hosts_changed should emit immediately, not schedule a snapshot timer")
+	}
+	if got := strings.Join(w.printed[6:], ""); got != "{\"event\":\"hosts_changed\"}\n" {
+		t.Fatalf("hosts_changed printed %q", got)
 	}
 }
 

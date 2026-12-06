@@ -104,6 +104,8 @@ func TestRejects(t *testing.T) {
 		"angle offset":      {"[stick]\nangle_offset = -1.5\n", "stick.angle_offset"},
 		"nan brightness":    {"[lighting]\nbrightness = nan\n", "lighting.brightness"},
 		"text target":       {base + "ACT06 = { text = \"x\", target = \"focused\" }\n", "text always goes"},
+		"submit on key":     {base + "ACT06 = { key = \"enter\", submit = true }\n", "submit only applies to text"},
+		"submit on shell":   {base + "ACT06 = { shell = \"ls\", submit = true }\n", "submit only applies to text"},
 		"stick gesture":     {base + "STICK_UP = { down = { shell = \"a\" }, up = { shell = \"b\" } }\n", "only has press"},
 		"held with hold":    {base + "ACT06 = { press = { shortcut = \"fn\", held = true }, hold = { key = \"a\" } }\n", "held shortcut is the whole binding"},
 		"held on down":      {base + "MIC = { down = { shortcut = \"fn\", held = true } }\n", "held is the whole binding"},
@@ -145,6 +147,7 @@ func TestFormatRoundTrips(t *testing.T) {
 		"ACT07": {Action: Action{Key: StringList{"ctrl+c", "enter"}, Target: "agent"}},
 		"ACT08": {Press: &Action{Shortcut: "cmd+shift+]"}, Hold: &Action{Shell: "say \\hi\n", Detach: true}},
 		"MIC":   {Down: &Action{Rex: []string{"run", "--", "lazygit"}}, Up: &Action{Text: "tab\there"}},
+		"ACT09": {Action: Action{Text: "continue", Submit: true}},
 		"ACT12": {Action: Action{Builtin: "layer.next"}},
 	}
 	var b strings.Builder
@@ -165,6 +168,12 @@ func TestFormatRoundTrips(t *testing.T) {
 	}
 	if m := cfg.Layers[1].Match; m.App != "Rex" || m.Program != "lazygit" {
 		t.Errorf("match = %+v", m)
+	}
+	if got := bindings["ACT09"].TOML(); got != `{ text = "continue", submit = true }` {
+		t.Errorf("submit text form = %s", got)
+	}
+	if !cfg.Layers[1].Keys["ACT09"].Action.Submit || cfg.Layers[1].Keys["MIC"].Up.Submit {
+		t.Errorf("submit flags = %v, %v", cfg.Layers[1].Keys["ACT09"].Action.Submit, cfg.Layers[1].Keys["MIC"].Up.Submit)
 	}
 	if got := bindings["ACT12"].TOML(); got != `{ builtin = "layer.next" }` {
 		t.Errorf("single press form = %s", got)

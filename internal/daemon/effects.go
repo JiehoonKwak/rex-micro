@@ -228,7 +228,9 @@ func (x executor) Show(p rex.Pane, zoom bool) error {
 }
 func (x executor) Perform(a string, args map[string]string) error { return x.rex.Perform(a, args) }
 func (x executor) SendKeys(p rex.Pane, k []string) error          { return x.rex.SendKeys(p, k...) }
-func (x executor) SendText(p rex.Pane, t string) error            { return x.rex.SendText(p, t) }
+func (x executor) SendText(p rex.Pane, t string, submit bool) error {
+	return x.rex.SendText(p, t, submit)
+}
 func (x executor) CLI(a []string) error                           { return x.rex.CLI(a...) }
 
 // shellBase is the daemon's environment without what describes something

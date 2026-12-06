@@ -223,3 +223,15 @@ func TestPadPickAfterLaterGestureDoesNotCrash(t *testing.T) {
 	send(m, "pad:STICK_UP", "enter")      // the stick only has press
 	_ = m.View()
 }
+
+func TestAssignTextSubmitFromEditor(t *testing.T) {
+	m, saved := newModel(t, config.Default)
+	send(m, "pad:ACT12", "enter", "enter")
+	search(m, "Type text and submit")
+	send(m, "continue", "enter", "s")
+	got := changed(config.Default, *saved)
+	want := `ACT12 = { text = "continue", submit = true }                  # CODEX cap`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("changed lines = %q (want only %q); status %q", got, want, m.status)
+	}
+}

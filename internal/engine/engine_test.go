@@ -36,8 +36,12 @@ func (r *recorder) SendKeys(p rex.Pane, k []string) error {
 	r.calls = append(r.calls, fmt.Sprintf("keys %q %s", p.Block, strings.Join(k, ","))+on(p))
 	return nil
 }
-func (r *recorder) SendText(p rex.Pane, t string) error {
-	r.calls = append(r.calls, fmt.Sprintf("text %q %q", p.Block, t)+on(p))
+func (r *recorder) SendText(p rex.Pane, t string, submit bool) error {
+	call := fmt.Sprintf("text %q %q", p.Block, t)
+	if submit {
+		call += " submit"
+	}
+	r.calls = append(r.calls, call+on(p))
 	return nil
 }
 
@@ -375,6 +379,15 @@ func TestAgentTargetWithoutAgentIsSkipped(t *testing.T) {
 	press(e, "ACT07", t0)
 	press(e, "ACT08", t0)
 	want(t, r) // never falls back to whatever pane is focused
+}
+
+func TestTextBindingPassesSubmitFlag(t *testing.T) {
+	e, r := setup(t, "[[layer]]\nname = \"a\"\n[layer.keys]\nACT07 = { text = \"continue\" }\nACT08 = { text = \"-go\", submit = true }\n")
+	p := rex.Pane{Host: "M1", Block: "b1", App: "claude-code", State: "blocked"}
+	e.SetPanes([]rex.Pane{p}, [agents.Keys]agents.Slot{{Pane: &p, State: "blocked"}})
+	press(e, "ACT07", t0)
+	press(e, "ACT08", t0.Add(time.Second))
+	want(t, r, `text "b1" "continue" on M1`, `text "b1" "-go" submit on M1`)
 }
 
 func TestPushToTalkSurvivesLayerChangeAndReset(t *testing.T) {

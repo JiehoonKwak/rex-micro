@@ -103,6 +103,7 @@ layers = "off"
 #   { shortcut = "right_option" }                a lone modifier taps that key (dictation hotkeys);
 #   { shortcut = "right_option", held = true }   ...or keeps it down while the pad key is
 #   { text = "continue" }                        type text into the selected agent pane
+#   { text = "continue", submit = true }         ...or paste and press Enter atomically (Rex 1.0.2+)
 #   { rex = ["run", "--", "lazygit"] }           any rex CLI arguments
 #   { shell = "open -a Typeless" }               a shell command; effects run in order, so it
 #                                                waits (up to 10s); add detach = true for long ones.

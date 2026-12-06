@@ -137,6 +137,9 @@ type Action struct {
 	Key     StringList        `toml:"key"`
 	Target  string            `toml:"target"`
 	Text    string            `toml:"text"`
+	// Submit sends text with `rex send --submit`, pasting it and pressing
+	// Enter as one piece of input.
+	Submit  bool              `toml:"submit" json:",omitempty"`
 	Rex     []string          `toml:"rex"`
 	Shell   string            `toml:"shell"`
 	Detach  bool              `toml:"detach"`
@@ -567,6 +570,9 @@ func (a *Action) validate(layers []Layer) error {
 			return errors.New("text always goes to the selected agent pane; drop target, or use key for the focused pane")
 		}
 		return errors.New("target only applies to key")
+	}
+	if a.Submit && kind != "text" {
+		return errors.New("submit only applies to text")
 	}
 	if a.Detach && kind != "shell" {
 		return errors.New("detach only applies to shell")

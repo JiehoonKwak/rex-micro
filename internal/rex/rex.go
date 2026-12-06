@@ -405,25 +405,33 @@ func (c *Client) appLabel() string {
 // Watch calls emit with the panes of this Mac's Rex and of every host in
 // `rex hosts` whenever they change, until ctx ends or the connection to this
 // Mac's Rex drops. Each server gets its own watcher (see watchOne). The host
-// list is read again every `every`, so a host added or removed later is
-// followed. A host that cannot be reached contributes no panes and is retried
-// every `every`; it never stops the watch. Emits are serialized.
+// list is read again whenever Rex emits hosts_changed, and every `every` as a
+// fallback, so a host added or removed later is followed right away. A host
+// that cannot be reached contributes no panes and is retried every `every`;
+// it never stops the watch. Emits are serialized.
 func (c *Client) Watch(ctx context.Context, every time.Duration, refresh <-chan struct{}, emit func([]Pane)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }() // no rex process outlives the watch
 	m := &merger{emit: emit, byHost: map[string][]Pane{}}
+	hostsChanged := make(chan struct{}, 1)
 	wg.Add(1)
-	go func() { defer wg.Done(); c.followHosts(ctx, every, m) }()
+	go func() { defer wg.Done(); c.followHosts(ctx, every, hostsChanged, m) }()
 	c.mu.Lock()
 	pref := c.App
 	c.mu.Unlock()
-	return c.watchOne(ctx, "", pref, every, refresh, func(p []Pane) { m.publish("", p) })
+	wakeHosts := func() {
+		select {
+		case hostsChanged <- struct{}{}:
+		default:
+		}
+	}
+	return c.watchOne(ctx, "", pref, every, refresh, wakeHosts, func(p []Pane) { m.publish("", p) })
 }
 
 // followHosts keeps one watcher per host in `rex hosts`, re-reading the list
-// every `every`, until ctx ends.
-func (c *Client) followHosts(ctx context.Context, every time.Duration, m *merger) {
+// on hosts_changed and every `every` as a fallback, until ctx ends.
+func (c *Client) followHosts(ctx context.Context, every time.Duration, hostsChanged <-chan struct{}, m *merger) {
 	type watcher struct {
 		stop context.CancelFunc
 		done chan struct{}
@@ -436,7 +444,7 @@ func (c *Client) followHosts(ctx context.Context, every time.Duration, m *merger
 		}
 	}()
 	failed := ""
-	for {
+	for ctx.Err() == nil {
 		hosts, err := c.Hosts()
 		switch {
 		case err != nil:
@@ -474,6 +482,7 @@ func (c *Client) followHosts(ctx context.Context, every time.Duration, m *merger
 		select {
 		case <-ctx.Done():
 			return
+		case <-hostsChanged:
 		case <-time.After(every):
 		}
 	}
@@ -484,7 +493,7 @@ func (c *Client) followHosts(ctx context.Context, every time.Duration, m *merger
 func (c *Client) watchHost(ctx context.Context, host, label string, every time.Duration, m *merger) {
 	reported := ""
 	for ctx.Err() == nil {
-		err := c.watchOne(ctx, host, label, every, nil, func(p []Pane) {
+		err := c.watchOne(ctx, host, label, every, nil, nil, func(p []Pane) {
 			reported = ""
 			if label == "" {
 				for i := range p {
@@ -529,6 +538,10 @@ func (m *merger) publish(host string, panes []Pane) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.byHost[host] = panes
+	m.emitLocked()
+}
+
+func (m *merger) emitLocked() {
 	var all []Pane
 	offset := 0
 	for _, h := range append([]string{""}, m.order...) {
@@ -544,11 +557,15 @@ func (m *merger) publish(host string, panes []Pane) {
 	m.emit(all)
 }
 
-// drop forgets a host that left `rex hosts`.
+// drop forgets a host that left `rex hosts` and re-emits if it had panes.
 func (m *merger) drop(host string) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	had := len(m.byHost[host]) > 0
 	delete(m.byHost, host)
-	m.mu.Unlock()
+	if had {
+		m.emitLocked()
+	}
 }
 
 // watchOne calls emit with one server's snapshot whenever it changes, until
@@ -556,8 +573,9 @@ func (m *merger) drop(host string) {
 // rebuilds the snapshot inside the server after events, and every `every` in
 // case an event was missed, so nothing is spawned or attached while Rex is
 // idle. With a Runner that cannot stream, it polls every `every`, sooner on
-// refresh.
-func (c *Client) watchOne(ctx context.Context, host, pref string, every time.Duration, refresh <-chan struct{}, emit func([]Pane)) error {
+// refresh. When onHostsChanged is non-nil, a hosts_changed event line from
+// the stream invokes it instead of being parsed as a snapshot.
+func (c *Client) watchOne(ctx context.Context, host, pref string, every time.Duration, refresh <-chan struct{}, onHostsChanged func(), emit func([]Pane)) error {
 	s, ok := c.Runner.(Streamer)
 	if !ok {
 		for {
@@ -582,8 +600,20 @@ func (c *Client) watchOne(ctx context.Context, host, pref string, every time.Dur
 	err := ErrNewCLI
 	for errors.Is(err, ErrNewCLI) && ctx.Err() == nil {
 		err = s.Stream(ctx, c.scriptFor(pref, every), func(line []byte) {
+			line = bytes.TrimSpace(line)
 			if len(line) == 0 || (line[0] != '[' && line[0] != '{') {
 				return // not a snapshot (rex prints its "listening" banner to stderr)
+			}
+			if line[0] == '{' && string(line) != "{}" {
+				var ev struct {
+					Event string `json:"event"`
+				}
+				if err := json.Unmarshal(line, &ev); err == nil && ev.Event != "" {
+					if ev.Event == "hosts_changed" && onHostsChanged != nil {
+						onHostsChanged()
+					}
+					return
+				}
 			}
 			panes, err := parsePanes(line)
 			if err != nil {
@@ -708,9 +738,16 @@ func (c *Client) SendKeys(p Pane, keys ...string) error {
 	return err
 }
 
-// SendText types text into a pane.
-func (c *Client) SendText(p Pane, text string) error {
-	_, err := c.run(nil, on(p.Host, "send", "-b", p.Block, text)...)
+// SendText types text into a pane, passing it on stdin so text starting with
+// '-' or spanning multiple lines never collides with flags. With submit, rex
+// pastes the text and presses Enter as one piece of input (`rex send --submit`).
+func (c *Client) SendText(p Pane, text string, submit bool) error {
+	args := []string{"send"}
+	if submit {
+		args = append(args, "--submit")
+	}
+	args = append(args, "-b", p.Block)
+	_, err := c.run([]byte(text), on(p.Host, args...)...)
 	return err
 }
 

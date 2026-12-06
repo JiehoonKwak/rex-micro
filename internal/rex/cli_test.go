@@ -173,7 +173,7 @@ func TestLocalWatcherHandsOverToTheServersRex(t *testing.T) {
 	defer cancel()
 	seen := make(chan string, 8)
 	go func() {
-		_ = c.watchOne(ctx, "", "", time.Hour, nil, func(p []Pane) {
+		_ = c.watchOne(ctx, "", "", time.Hour, nil, nil, func(p []Pane) {
 			if len(p) == 1 {
 				seen <- p[0].Block
 			}

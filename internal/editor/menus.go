@@ -160,6 +160,9 @@ func (m *Model) picker(g string) {
 		{"Type text into the agent pane…", "e.g. continue", ask("text:", "continue", func(v string) (*config.Action, error) {
 			return &config.Action{Text: strings.ReplaceAll(v, `\n`, "\n")}, nil
 		})},
+		{"Type text and submit to the agent pane…", "paste and press Enter as one input (Rex 1.0.2+)", ask("text:", "continue", func(v string) (*config.Action, error) {
+			return &config.Action{Text: strings.ReplaceAll(v, `\n`, "\n"), Submit: true}, nil
+		})},
 		{"Shell command…", "runs in order, waits up to 10s", ask("shell:", "open -a Spotify", func(v string) (*config.Action, error) {
 			return &config.Action{Shell: v}, nil
 		})},

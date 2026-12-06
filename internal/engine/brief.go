@@ -113,6 +113,9 @@ func Summary(a *config.Action) string {
 		}
 		return "key " + strings.Join(a.Key, " ") + t
 	case "text":
+		if a.Submit {
+			return fmt.Sprintf("text %q (submit)", a.Text)
+		}
 		return fmt.Sprintf("text %q", a.Text)
 	case "rex":
 		return "rex " + strings.Join(a.Rex, " ")

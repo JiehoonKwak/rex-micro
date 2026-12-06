@@ -100,17 +100,24 @@ func TestWatchStreamsSnapshotsFromOneProcess(t *testing.T) {
 type hosts struct {
 	mu       sync.Mutex
 	calls    []string
+	runStdin map[string]string // last stdin per Run call
 	stdin    map[string]string // first script per stream target
 	listings int
 	m1, down int // stream attempts
 	release  chan struct{}
 }
 
-func (h *hosts) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+func (h *hosts) Run(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
 	call := strings.Join(args, " ")
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, call)
+	if h.runStdin == nil {
+		h.runStdin = map[string]string{}
+	}
+	if stdin != nil {
+		h.runStdin[call] = string(stdin)
+	}
 	switch call {
 	case "hosts --json":
 		h.listings++
@@ -227,12 +234,23 @@ func TestWatchFollowsEveryHost(t *testing.T) {
 		t.Fatalf("show local: %v, calls = %v", err, h.calls)
 	}
 	_ = c.SendKeys(m1, "y")
-	_ = c.SendText(m1, "go")
+	_ = c.SendText(m1, "go", false)
+	_ = c.SendText(m1, "-dash\nline2", true)
+	_ = c.SendText(local, "continue", true)
 	_ = c.Zoom(m1, true)
 	_ = c.SendKeys(local, "y")
-	for _, want := range []string{"-S M1 send-key -b r1 y", "-S M1 send -b r1 go", "-S M1 zoom r1 --on", "send-key -b b1 y"} {
+	for _, want := range []string{"-S M1 send-key -b r1 y", "-S M1 send -b r1", "-S M1 send --submit -b r1", "send --submit -b b1", "-S M1 zoom r1 --on", "send-key -b b1 y"} {
 		if !h.has(want) {
 			t.Fatalf("missing %q in %v", want, h.calls)
+		}
+	}
+	for call, want := range map[string]string{
+		"-S M1 send -b r1":          "go",
+		"-S M1 send --submit -b r1": "-dash\nline2",
+		"send --submit -b b1":       "continue",
+	} {
+		if got := h.runStdin[call]; got != want {
+			t.Fatalf("stdin for %q = %q, want %q", call, got, want)
 		}
 	}
 }
@@ -249,13 +267,163 @@ func TestQueuedActionKeepsItsHost(t *testing.T) {
 	queued := shown[0]
 	m.publish("M1", nil) // stopped answering
 	m.drop("M1")         // and left `rex hosts`
-	_ = c.SendText(queued, "go")
+	_ = c.SendText(queued, "go", false)
+	_ = c.SendText(queued, "ship it", true)
 	_ = c.SendKeys(queued, "y")
 	_ = c.Zoom(queued, true)
-	for _, want := range []string{"-S M1 send -b r1 go", "-S M1 send-key -b r1 y", "-S M1 zoom r1 --on"} {
+	for _, want := range []string{"-S M1 send -b r1", "-S M1 send --submit -b r1", "-S M1 send-key -b r1 y", "-S M1 zoom r1 --on"} {
 		if !h.has(want) {
 			t.Fatalf("missing %q in %v", want, h.calls)
 		}
+	}
+	if h.runStdin["-S M1 send -b r1"] != "go" || h.runStdin["-S M1 send --submit -b r1"] != "ship it" {
+		t.Fatalf("stdin = %v", h.runStdin)
+	}
+}
+
+// hostsEventRunner drives a local watch stream and one remote host stream on
+// demand, proving that hosts_changed wakes followHosts immediately without
+// waiting for the fallback poll interval.
+type hostsEventRunner struct {
+	mu          sync.Mutex
+	hostList    []string
+	hostCalls   int
+	firstListed chan struct{}
+	localLines  chan string
+	remoteReady chan struct{}
+}
+
+func (r *hostsEventRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+	switch strings.Join(args, " ") {
+	case "hosts --json":
+		r.mu.Lock()
+		r.hostCalls++
+		first := r.hostCalls == 1
+		list := append([]string(nil), r.hostList...)
+		r.mu.Unlock()
+		if first {
+			close(r.firstListed)
+		}
+		var b strings.Builder
+		b.WriteString(`{"hosts":[`)
+		for i, h := range list {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"host":{"label":%q}}`, h)
+		}
+		b.WriteString(`]}`)
+		return []byte(b.String()), nil
+	case "client ls --json":
+		return []byte(`{"clients":[{"client_id":"app","info":{"kind":"app","label":"M3"},"principal":{"transport":"unix"}}]}`), nil
+	}
+	return nil, nil
+}
+
+func (r *hostsEventRunner) Stream(ctx context.Context, _ []byte, line func([]byte), args ...string) error {
+	switch strings.Join(args, " ") {
+	case "do - --all":
+		line([]byte(`[{"session":"s1","session_index":1,"window":"w1","block":"b1","app":"codex","state":"working"}]`))
+		for {
+			select {
+			case l, ok := <-r.localLines:
+				if !ok {
+					return errors.New("done")
+				}
+				line([]byte(l))
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	case "-S NEW do - --all":
+		// A remote server's own hosts_changed event must be ignored cleanly
+		// without failing snapshot parsing or waking local followHosts.
+		line([]byte(`{"event":"hosts_changed"}`))
+		line([]byte(`[{"session":"ns1","session_index":1,"window":"nw1","block":"n1","app":"claude-code","state":"blocked"}]`))
+		close(r.remoteReady)
+		<-ctx.Done()
+		return nil
+	}
+	return fmt.Errorf("unexpected stream %v", args)
+}
+
+func TestWatchWakesFollowHostsOnHostsChanged(t *testing.T) {
+	r := &hostsEventRunner{
+		firstListed: make(chan struct{}),
+		localLines:  make(chan string, 4),
+		remoteReady: make(chan struct{}),
+	}
+	c := &Client{Runner: r}
+	snapshots := make(chan []Pane, 16)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	watchErr := make(chan error, 1)
+	go func() {
+		// 30s fallback poll: this test times out in 2s unless hosts_changed
+		// wakes followHosts directly.
+		watchErr <- c.Watch(ctx, 30*time.Second, nil, func(p []Pane) {
+			snapshots <- append([]Pane(nil), p...)
+		})
+	}()
+
+	select {
+	case <-r.firstListed:
+	case <-ctx.Done():
+		t.Fatal("followHosts never ran its initial Hosts() listing")
+	}
+
+	// Add NEW to `rex hosts` and emit hosts_changed on the local stream.
+	r.mu.Lock()
+	r.hostList = []string{"NEW"}
+	r.mu.Unlock()
+	r.localLines <- `{"event":"hosts_changed"}`
+
+	// Wait until NEW's pane arrives in the merged snapshots.
+	for {
+		select {
+		case p := <-snapshots:
+			if len(p) == 2 && p[1].Host == "NEW" && p[1].Block == "n1" {
+				goto added
+			}
+		case <-ctx.Done():
+			t.Fatal("NEW host was not discovered after hosts_changed within 2s")
+		}
+	}
+added:
+	select {
+	case <-r.remoteReady:
+	case <-ctx.Done():
+		t.Fatal("remote stream never finished emitting")
+	}
+	r.mu.Lock()
+	callsAfterAdd := r.hostCalls
+	r.mu.Unlock()
+	if callsAfterAdd != 2 {
+		t.Fatalf("hostCalls after add = %d, want 2 (remote hosts_changed must not trigger Hosts())", callsAfterAdd)
+	}
+
+	// Remove NEW from `rex hosts` and emit hosts_changed again: its panes
+	// must disappear immediately without waiting 30s.
+	r.mu.Lock()
+	r.hostList = nil
+	r.mu.Unlock()
+	r.localLines <- `{"event":"hosts_changed"}`
+
+	for {
+		select {
+		case p := <-snapshots:
+			if len(p) == 1 && p[0].Block == "b1" {
+				goto removed
+			}
+		case <-ctx.Done():
+			t.Fatal("removed host's panes did not disappear after hosts_changed within 2s")
+		}
+	}
+removed:
+	cancel()
+	if err := <-watchErr; err != nil {
+		t.Fatalf("Watch error after cancel = %v", err)
 	}
 }
 

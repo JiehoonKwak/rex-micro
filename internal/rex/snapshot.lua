@@ -109,12 +109,19 @@ end
 -- Not title_changed: spinners rename a terminal several times a second.
 for _, name in ipairs({
   "session_view_changed", "active_window_changed", "block_created", "block_closed",
+  "block_owner_changed",
   "session_created", "session_destroyed", "session_moved", "session_label_changed",
   "terminal.program_status_changed", "terminal.program_status_removed",
   "terminal.process_changed", "terminal.size_changed",
 }) do
   rex.on(name, soon)
 end
+-- Server host list changes wake followHosts immediately without waiting for
+-- the fallback poll interval.
+rex.on("hosts_changed", function()
+  io.stdout:write('{"event":"hosts_changed"}\n')
+  io.stdout:flush()
+end)
 -- Every rex command joins and leaves; only an app arriving or the one in use
 -- leaving changes whose sizing counts.
 rex.on("client_joined", function(_, ev)
