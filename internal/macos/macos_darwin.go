@@ -64,6 +64,21 @@ static int trusted(int prompt) {
 	return ok;
 }
 
+// key_app writes the name of the app that receives keystrokes into buf. The
+// Process Manager calls are deprecated but have no replacement here:
+// NSWorkspace only updates in a process that runs a main run loop.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static int key_app(char *buf, int len) {
+	ProcessSerialNumber psn;
+	CFStringRef name = NULL;
+	if (GetFrontProcess(&psn) != noErr || CopyProcessName(&psn, &name) != noErr || !name) return 0;
+	int ok = CFStringGetCString(name, buf, len, kCFStringEncodingUTF8) && buf[0];
+	CFRelease(name);
+	return ok;
+}
+#pragma clang diagnostic pop
+
 // front_app writes the owner of the frontmost normal window into buf. Window
 // lists are ordered front to back; layer 0 holds ordinary app windows. It
 // needs no permission (window titles would need Screen Recording).
@@ -116,7 +131,6 @@ import "C"
 
 import (
 	"errors"
-	"os/exec"
 	"sort"
 	"strings"
 	"unsafe"
@@ -143,38 +157,15 @@ func RunningApps() []string {
 // FrontApp names the app that receives keystrokes: the one LaunchServices
 // marks as in front, which is not always the owner of the frontmost window
 // (Finder with no windows open, after a click on the desktop). It falls back
-// to the window owner when lsappinfo is unavailable.
+// to the window owner when LaunchServices names none. The daemon polls this
+// several times a second, so it must not start a process.
 func FrontApp() string {
-	if name, ok := lsFront(); ok {
-		return name
+	buf := (*C.char)(C.malloc(512))
+	defer C.free(unsafe.Pointer(buf))
+	if C.key_app(buf, 512) != 0 {
+		return C.GoString(buf)
 	}
 	return frontWindowOwner()
-}
-
-func lsFront() (string, bool) {
-	asn, err := exec.Command("/usr/bin/lsappinfo", "front").Output()
-	if err != nil {
-		return "", false
-	}
-	out, err := exec.Command("/usr/bin/lsappinfo", "info", "-only", "name", strings.TrimSpace(string(asn))).Output()
-	if err != nil {
-		return "", false
-	}
-	return parseLSName(string(out))
-}
-
-// parseLSName reads the quoted name lsappinfo prints first:
-// "Brave Browser" ASN:0x0-0x3d146109: (in front)
-func parseLSName(out string) (string, bool) {
-	out = strings.TrimSpace(out)
-	if !strings.HasPrefix(out, `"`) {
-		return "", false
-	}
-	end := strings.Index(out[1:], `"`)
-	if end <= 0 {
-		return "", false
-	}
-	return out[1 : end+1], true
 }
 
 func frontWindowOwner() string {

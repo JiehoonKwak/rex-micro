@@ -23,12 +23,3 @@ func TestParseShortcut(t *testing.T) {
 		}
 	}
 }
-
-func TestParseLSName(t *testing.T) {
-	if n, ok := parseLSName("\"Brave Browser\" ASN:0x0-0x3d146109: (in front) \n    bundleID=[ NULL ]\n"); !ok || n != "Brave Browser" {
-		t.Fatalf("%q %v", n, ok)
-	}
-	if _, ok := parseLSName(""); ok {
-		t.Fatal("empty output parsed")
-	}
-}
