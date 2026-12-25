@@ -77,6 +77,10 @@ func toLua(L *lua.LState, v any) lua.LValue {
 		return t
 	case string:
 		return lua.LString(x)
+	case bool:
+		return lua.LBool(x)
+	case float64:
+		return lua.LNumber(x)
 	}
 	return lua.LNil
 }

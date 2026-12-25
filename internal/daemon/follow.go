@@ -67,6 +67,7 @@ func (d *daemon) onSnapshot(s snapshot) {
 		}
 		d.status.RexErr = s.err.Error()
 		d.rex.ForgetApp()
+		d.rex.Close()
 		d.panes = nil // Rex quit or crashed: its panes are gone until it answers, as a host's are
 	} else {
 		d.status.RexErr = ""

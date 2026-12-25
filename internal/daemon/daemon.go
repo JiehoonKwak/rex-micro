@@ -271,6 +271,7 @@ func Start(opts Options) error {
 		logger.Printf("a key action was still running; ran the release actions alongside it")
 	}
 	d.effects.close()
+	d.rex.Close()
 	d.lightsOff()
 	helper.stop()
 	d.pad.Close()

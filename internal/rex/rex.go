@@ -238,7 +238,55 @@ type Client struct {
 
 	mu       sync.Mutex
 	resolved string
+	work     *worker
 }
+
+func (c *Client) worker() *worker {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.work != nil {
+		return c.work
+	}
+	switch r := c.Runner.(type) {
+	case ExecRunner:
+		c.work = &worker{exec: r}
+	case *ExecRunner:
+		if r != nil {
+			c.work = &worker{exec: *r}
+		}
+	}
+	return c.work
+}
+
+// Close ends the persistent Rex action worker, if one was started, and waits
+// for it to exit so no rex process outlives the caller.
+func (c *Client) Close() {
+	c.mu.Lock()
+	w := c.work
+	c.mu.Unlock()
+	if w != nil {
+		w.Close()
+	}
+}
+
+func (c *Client) timeout() time.Duration {
+	if c.Timeout == 0 {
+		return 5 * time.Second
+	}
+	return c.Timeout
+}
+
+func (c *Client) callWorker(req workerReq, idempotent bool) (json.RawMessage, error) {
+	w := c.worker()
+	if w == nil {
+		return nil, errNoWorker
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout())
+	defer cancel()
+	return w.call(ctx, req, idempotent)
+}
+
+var errNoWorker = errors.New("no persistent rex worker")
 
 // on prefixes args with -S for a pane on another host.
 func on(host string, args ...string) []string {
@@ -345,7 +393,13 @@ type appClient struct {
 
 // clients lists the clients of a server ("" = this Mac's).
 func (c *Client) clients(host string) ([]appClient, error) {
-	out, err := c.run(nil, on(host, "client", "ls", "--json")...)
+	var out []byte
+	var err error
+	if c.worker() != nil {
+		out, err = c.callWorker(workerReq{Op: "clients", Host: host}, true)
+	} else {
+		out, err = c.run(nil, on(host, "client", "ls", "--json")...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -676,6 +730,20 @@ func (c *Client) Perform(action string, args map[string]string) error {
 	if err != nil {
 		return err
 	}
+	if c.worker() != nil && (len(args) == 0 || action == "pane.send_key") {
+		_, err := c.callWorker(workerReq{Op: "perform", AppID: app, Action: action, Args: args}, false)
+		if err == nil {
+			return nil
+		}
+		if !strings.Contains(err.Error(), "not_supported") {
+			if strings.Contains(err.Error(), "client") {
+				c.ForgetApp()
+			}
+			return err
+		}
+		// Server-side Lua or block action: fall through to CLI `rex do` so
+		// Rex resolves init.lua actions and schema-typed arguments natively.
+	}
 	argv := []string{"-C", app, "do", action}
 	keys := make([]string, 0, len(args))
 	for k := range args {
@@ -692,21 +760,39 @@ func (c *Client) Perform(action string, args map[string]string) error {
 	return err
 }
 
-// Show brings a pane into view in the app: show.lua focuses the block and
-// has the app select its session and window, in one rex process on this Mac
-// that reaches another host's server itself. Measured on M3 with Rex 2128,
-// that takes about 65 ms for a local pane, against 105 ms when focus and
-// select were separate rex calls.
+// Show brings a pane into view in the app: focuses the block and has the app
+// select its session and window. When running against the real rex CLI, it
+// dispatches through the persistent Lua worker over an already-open connection
+// instead of spawning a new rex process per key press.
 func (c *Client) Show(p Pane) error {
+	return c.ShowZoom(p, false)
+}
+
+// ShowZoom brings a pane into view in the app and optionally zooms it in the
+// same round trip when backed by the persistent worker.
+func (c *Client) ShowZoom(p Pane, zoom bool) error {
 	c.mu.Lock()
 	app := c.App
 	c.mu.Unlock()
+	if c.worker() != nil && p.Session != "" && p.Block != "" {
+		z := zoom
+		_, err := c.callWorker(workerReq{
+			Op: "show", App: app, Host: p.Host,
+			Session: p.Session, Window: p.Window, Block: p.Block, Zoom: &z,
+		}, true)
+		return err
+	}
 	args, err := json.Marshal(map[string]string{"app": app, "host": p.Host, "session": p.Session, "window": p.Window, "block": p.Block})
 	if err != nil {
 		return err
 	}
-	_, err = c.run(slices.Concat(sharedLua, showLua), "do", "-", "--args", string(args))
-	return err
+	if _, err = c.run(slices.Concat(sharedLua, showLua), "do", "-", "--args", string(args)); err != nil {
+		return err
+	}
+	if zoom {
+		return c.Zoom(p, true)
+	}
+	return nil
 }
 
 // The actions on one pane go to the server the pane is on (its Host, as the
@@ -715,6 +801,13 @@ func (c *Client) Show(p Pane) error {
 
 // Zoom sets a pane's zoom.
 func (c *Client) Zoom(p Pane, zoom bool) error {
+	if c.worker() != nil && p.Session != "" && p.Block != "" {
+		z := zoom
+		_, err := c.callWorker(workerReq{
+			Op: "zoom", Host: p.Host, Session: p.Session, Block: p.Block, Zoom: &z,
+		}, true)
+		return err
+	}
 	flag := "--off"
 	if zoom {
 		flag = "--on"
@@ -727,12 +820,29 @@ func (c *Client) Zoom(p Pane, zoom bool) error {
 // p has no Block.
 func (c *Client) SendKeys(p Pane, keys ...string) error {
 	if p.Block == "" {
+		if c.worker() != nil {
+			app, err := c.AppClient()
+			if err != nil {
+				return err
+			}
+			_, err = c.callWorker(workerReq{Op: "send_keys", AppID: app, Keys: keys}, false)
+			if err != nil && strings.Contains(err.Error(), "client") {
+				c.ForgetApp()
+			}
+			return err
+		}
 		for _, k := range keys {
 			if err := c.Perform("pane.send_key", map[string]string{"key": k}); err != nil {
 				return err
 			}
 		}
 		return nil
+	}
+	if c.worker() != nil && p.Session != "" {
+		_, err := c.callWorker(workerReq{
+			Op: "send_keys", Host: p.Host, Session: p.Session, Block: p.Block, Keys: keys,
+		}, false)
+		return err
 	}
 	_, err := c.run(nil, on(p.Host, append([]string{"send-key", "-b", p.Block}, keys...)...)...)
 	return err
@@ -742,6 +852,12 @@ func (c *Client) SendKeys(p Pane, keys ...string) error {
 // '-' or spanning multiple lines never collides with flags. With submit, rex
 // pastes the text and presses Enter as one piece of input (`rex send --submit`).
 func (c *Client) SendText(p Pane, text string, submit bool) error {
+	if c.worker() != nil && p.Session != "" && p.Block != "" {
+		_, err := c.callWorker(workerReq{
+			Op: "send_text", Host: p.Host, Session: p.Session, Block: p.Block, Text: text, Submit: submit,
+		}, false)
+		return err
+	}
 	args := []string{"send"}
 	if submit {
 		args = append(args, "--submit")

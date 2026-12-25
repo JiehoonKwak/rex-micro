@@ -218,13 +218,7 @@ func (x executor) HoldShortcut(combo string, down bool) error {
 }
 
 func (x executor) Show(p rex.Pane, zoom bool) error {
-	if err := x.rex.Show(p); err != nil {
-		return err
-	}
-	if zoom {
-		return x.rex.Zoom(p, true)
-	}
-	return nil
+	return x.rex.ShowZoom(p, zoom)
 }
 func (x executor) Perform(a string, args map[string]string) error { return x.rex.Perform(a, args) }
 func (x executor) SendKeys(p rex.Pane, k []string) error          { return x.rex.SendKeys(p, k...) }
