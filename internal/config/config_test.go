@@ -151,8 +151,6 @@ func TestFormatRoundTrips(t *testing.T) {
 		"ACT12": {Action: Action{Builtin: "layer.next"}},
 	}
 	var b strings.Builder
-	b.WriteString("[[layer]]\nname = \"a\"\nmatch = " + (&Match{}).TOML() + "\n")
-	b.Reset()
 	b.WriteString("[[layer]]\nname = \"a\"\n[[layer]]\nname = \"b\"\nmatch = " + (&Match{App: "Rex", Program: "lazygit"}).TOML() + "\n[layer.keys]\n")
 	for k, v := range bindings {
 		b.WriteString(k + " = " + v.TOML() + "\n")

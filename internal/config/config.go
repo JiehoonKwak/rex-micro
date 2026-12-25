@@ -473,7 +473,7 @@ func (c *Config) Validate() error {
 				}
 				return fmt.Errorf("%s.keys.%s: unknown key%s; keys are %s", where, key, hint, strings.Join(KeyNames, ", "))
 			}
-			if err := layer.Keys[key].validate(seen, c.Layers); err != nil {
+			if err := layer.Keys[key].validate(c.Layers); err != nil {
 				return fmt.Errorf("%s.keys.%s: %w", where, key, err)
 			}
 			if err := layer.Keys[key].pressOnly(key); err != nil {
@@ -520,7 +520,7 @@ func (k *KeyBinding) pressOnly(key string) error {
 	return nil
 }
 
-func (k *KeyBinding) validate(_ map[string]bool, layers []Layer) error {
+func (k *KeyBinding) validate(layers []Layer) error {
 	if k == nil {
 		return errors.New("empty binding")
 	}

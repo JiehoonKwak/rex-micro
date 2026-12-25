@@ -13,12 +13,11 @@ package macos
 @property (strong) NSPanel *panel;
 @property (strong) WKWebView *web;
 @property NSInteger want; // generation the panel should show; 0 = hidden
-@property NSInteger loading;
 @end
 
 @implementation RMOverlay
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
-	if (self.want != 0 && self.want == self.loading) [self.panel orderFrontRegardless];
+	if (self.want != 0) [self.panel orderFrontRegardless];
 }
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
 	NSLog(@"overlay: failed %@", e);
@@ -74,7 +73,6 @@ static void ov_show(char *page, int width, int height) {
 			[ov.panel setFrame:r display:NO];
 		}
 		ov.want = ++gen;
-		ov.loading = gen;
 		[ov.web loadHTMLString:s baseURL:nil];
 	});
 }

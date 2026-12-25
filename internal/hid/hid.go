@@ -58,7 +58,7 @@ func (a Access) String() string {
 // ErrUnsupported is returned on platforms without an implementation.
 var ErrUnsupported = errors.New("the Work Louder Micro vendor channel is only implemented on macOS")
 
-// ErrNotConnected is returned by Write when no pad is open.
+// ErrNotConnected is returned by Send when no pad is open.
 var ErrNotConnected = errors.New("Work Louder Micro is not connected")
 
 // Device is an open, hot-pluggable connection to the pad.

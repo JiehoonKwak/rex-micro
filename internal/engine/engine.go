@@ -244,7 +244,7 @@ func (e *Engine) Input(in protocol.Input, now time.Time) {
 		e.fireNow(in.Key, e.binding(in.Key))
 	case protocol.InputStick:
 		e.keysInput("STICK", false)
-		e.stick(in, now)
+		e.stick(in)
 	case protocol.InputKey:
 		name := in.Key
 		if name == "ACT10" || name == "ACT11" {
@@ -439,7 +439,7 @@ func (e *Engine) NextDeadline() time.Time {
 	return next
 }
 
-func (e *Engine) stick(in protocol.Input, now time.Time) {
+func (e *Engine) stick(in protocol.Input) {
 	th := e.cfg.Stick.Threshold
 	if in.Dist < th*0.5 {
 		e.stickDir = ""
@@ -496,14 +496,6 @@ func (e *Engine) AgentSlot(i int) agents.Slot {
 		return agents.Slot{}
 	}
 	return e.slots[i]
-}
-
-// AgentPane is the pane Agent Key i stands for, nil when it has none.
-func (e *Engine) AgentPane(i int) *rex.Pane {
-	if i < 0 || i >= agents.Keys {
-		return nil
-	}
-	return e.slots[i].Pane
 }
 
 // layerBinding is the binding a layer gives the key, and that layer's index.

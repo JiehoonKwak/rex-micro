@@ -574,7 +574,7 @@ func (d *Doc) SetGesture(i int, key, gesture, value string) error {
 // before the first layer when the file has none. "" removes the key.
 func (d *Doc) SetGlobal(table, key, value string) error {
 	ls := d.scan()
-	at, end, firstLayer := -1, -1, -1
+	end, firstLayer := -1, -1
 	in := false
 	for j, l := range ls {
 		if l.kind == header {
@@ -592,7 +592,6 @@ func (d *Doc) SetGlobal(table, key, value string) error {
 		}
 		end = l.end
 		if equal(l.path, []string{key}) {
-			at = j
 			line := key + " = " + value
 			if l.hash >= 0 {
 				line += strings.Repeat(" ", max(1, l.hash-len(line))) + d.lines[j][l.hash:]
@@ -610,7 +609,7 @@ func (d *Doc) SetGlobal(table, key, value string) error {
 	}
 	line := key + " = " + value
 	switch {
-	case at < 0 && end >= 0:
+	case end >= 0:
 		d.lines = append(d.lines[:end+1], append([]string{line}, d.lines[end+1:]...)...)
 	case firstLayer >= 0:
 		d.lines = append(d.lines[:firstLayer], append([]string{"[" + table + "]", line, ""}, d.lines[firstLayer:]...)...)

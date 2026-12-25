@@ -82,7 +82,7 @@ static int key_app(char *buf, int len) {
 // front_app writes the owner of the frontmost normal window into buf. Window
 // lists are ordered front to back; layer 0 holds ordinary app windows. It
 // needs no permission (window titles would need Screen Recording).
-static int front_app(char *buf, int len, int *pid) {
+static int front_app(char *buf, int len) {
 	CFArrayRef list = CGWindowListCopyWindowInfo(
 		kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
 	if (!list) return 0;
@@ -94,8 +94,6 @@ static int front_app(char *buf, int len, int *pid) {
 		if (!ln || !CFNumberGetValue(ln, kCFNumberIntType, &layer) || layer != 0) continue;
 		CFStringRef owner = CFDictionaryGetValue(w, kCGWindowOwnerName);
 		if (!owner || !CFStringGetCString(owner, buf, len, kCFStringEncodingUTF8)) continue;
-		CFNumberRef pn = CFDictionaryGetValue(w, kCGWindowOwnerPID);
-		if (pn) CFNumberGetValue(pn, kCFNumberIntType, pid);
 		found = 1;
 	}
 	CFRelease(list);
@@ -171,8 +169,7 @@ func FrontApp() string {
 func frontWindowOwner() string {
 	buf := (*C.char)(C.malloc(512))
 	defer C.free(unsafe.Pointer(buf))
-	var pid C.int
-	if C.front_app(buf, 512, &pid) == 0 {
+	if C.front_app(buf, 512) == 0 {
 		return ""
 	}
 	return C.GoString(buf)
