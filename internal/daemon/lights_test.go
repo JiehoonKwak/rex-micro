@@ -63,7 +63,7 @@ func TestLightsAfterAFailedWrite(t *testing.T) {
 			last = m
 		}
 	}
-	if !strings.Contains(want, last) {
+	if last != want {
 		t.Fatalf("the pad's Agent Keys are %s, want %s", last, want)
 	}
 }

@@ -374,11 +374,11 @@ func TestShellTimeoutStopsChildren(t *testing.T) {
 	shellTimeout = 200 * time.Millisecond
 	defer func() { shellTimeout = old }()
 	marker := filepath.Join(t.TempDir(), "late")
-	err := executor{}.Shell("/bin/sh -c 'sleep 1; touch "+marker+"'; :", false, nil)
+	err := executor{}.Shell("/bin/sh -c 'sleep 0.6; touch "+marker+"'; :", false, nil)
 	if err == nil {
 		t.Fatal("expected a timeout error")
 	}
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(900 * time.Millisecond) // past when the child would have touched it
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the shell's child outlived the timeout")
 	}
