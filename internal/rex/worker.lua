@@ -16,7 +16,6 @@ local function get_server(host)
 end
 
 local function ensure_attached(srv, host, session)
-  if (session or "") == "" then return true, nil end
   local h = host or ""
   local by_host = attached[h]
   if by_host and by_host[session] then return true, nil end
@@ -41,7 +40,7 @@ local function with_session(srv, host, session, fn)
   local ok, aerr = ensure_attached(srv, host, session)
   if not ok then return nil, aerr end
   local res, err = fn()
-  if err and is_not_attached(err) and (session or "") ~= "" then
+  if err and is_not_attached(err) then
     local by_host = attached[host or ""]
     if by_host then by_host[session] = nil end
     ok, aerr = ensure_attached(srv, host, session)

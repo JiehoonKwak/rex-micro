@@ -73,26 +73,7 @@ func (p *workerProc) kill() {
 			_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		}
 	})
-	select {
-	case <-p.done:
-		return
-	default:
-	}
-	// On Darwin, a SIGKILL delivered mid-fork can miss a grandchild that is
-	// still joining the process group and inherited stdout/stderr; re-signal
-	// the process group until the pipes close and cmd.Wait finishes.
-	t := time.NewTicker(25 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-p.done:
-			return
-		case <-t.C:
-			if p.cmd.Process != nil {
-				_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-			}
-		}
-	}
+	<-p.done
 }
 
 func (p *workerProc) stop() {
