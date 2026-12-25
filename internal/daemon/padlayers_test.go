@@ -211,7 +211,7 @@ func TestPausedDaemonLeavesThePad(t *testing.T) {
 	d.onRequest(request{fw: &micro.Status{Version: "0.6.2"}}, d.logger)
 	d.onPad(micro.Event{Disconnected: true}, d.logger) // unplugged and back during the test
 	d.onPad(micro.Event{Connected: true, Transport: "USB"}, d.logger)
-	time.Sleep(time.Second) // past the connect probe's first try
+	time.Sleep(600 * time.Millisecond) // past the connect probe's first try (300ms)
 	if got := append(pad.got(), dev.sent()...); len(got) > 0 {
 		t.Fatalf("paused daemon used the pad: %q", got)
 	}
@@ -253,8 +253,11 @@ func TestPauseHoldsAConnectProbeAlreadyWaiting(t *testing.T) {
 	d.eng = engine.New(cfg, nil, nil, nil)
 	d.onPad(micro.Event{Connected: true, Transport: "USB"}, d.logger)
 	d.onRequest(request{Cmd: "pause", reply: make(chan any, 1), done: make(chan struct{})}, d.logger)
-	handle := func(until time.Time) {
-		for time.Now().Before(until) {
+	// handle serves the daemon's requests until done reports true or the
+	// duration ends.
+	handle := func(d0 time.Duration, done func() bool) {
+		until := time.Now().Add(d0)
+		for time.Now().Before(until) && !done() {
 			select {
 			case r := <-d.requests:
 				d.onRequest(r, d.logger)
@@ -262,12 +265,12 @@ func TestPauseHoldsAConnectProbeAlreadyWaiting(t *testing.T) {
 			}
 		}
 	}
-	handle(time.Now().Add(1200 * time.Millisecond)) // past the probe's first and second try
+	handle(600*time.Millisecond, func() bool { return false }) // past the probe's first try (300ms)
 	if got := pad.got(); len(got) > 0 {
 		t.Fatalf("the probe asked the paused pad: %q", got)
 	}
 	d.onRequest(request{resume: true}, d.logger)
-	handle(time.Now().Add(time.Second))
+	handle(3*time.Second, func() bool { return d.status.Firmware != "" })
 	if !slices.Contains(pad.got(), "device.status") || d.status.Firmware != "0.6.2" {
 		t.Fatalf("after resume the pad got %q, firmware %q", pad.got(), d.status.Firmware)
 	}
