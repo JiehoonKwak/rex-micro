@@ -276,17 +276,11 @@ func (c *Client) timeout() time.Duration {
 	return c.Timeout
 }
 
-func (c *Client) callWorker(req workerReq, idempotent bool) (json.RawMessage, error) {
-	w := c.worker()
-	if w == nil {
-		return nil, errNoWorker
-	}
+func (c *Client) callWorker(w *worker, req workerReq, idempotent bool) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout())
 	defer cancel()
 	return w.call(ctx, req, idempotent)
 }
-
-var errNoWorker = errors.New("no persistent rex worker")
 
 // on prefixes args with -S for a pane on another host.
 func on(host string, args ...string) []string {
@@ -395,8 +389,8 @@ type appClient struct {
 func (c *Client) clients(host string) ([]appClient, error) {
 	var out []byte
 	var err error
-	if c.worker() != nil {
-		out, err = c.callWorker(workerReq{Op: "clients", Host: host}, true)
+	if w := c.worker(); w != nil {
+		out, err = c.callWorker(w, workerReq{Op: "clients", Host: host}, true)
 	} else {
 		out, err = c.run(nil, on(host, "client", "ls", "--json")...)
 	}
@@ -689,7 +683,9 @@ func (c *Client) watchOne(ctx context.Context, host, pref string, every time.Dur
 	return err
 }
 
-// AppClient resolves the app client that receives client actions. The rex
+// AppClient resolves the app client ID that receives client actions. When
+// Client.App names a label (such as "M3") or ID, it resolves it against the
+// server's client list so client.perform always receives a client ID. The rex
 // call runs outside the lock, so SetApp and ForgetApp never wait on it.
 func (c *Client) AppClient() (string, error) {
 	c.mu.Lock()
@@ -698,15 +694,15 @@ func (c *Client) AppClient() (string, error) {
 	if resolved != "" {
 		return resolved, nil
 	}
-	if app != "" {
-		return app, nil // configured explicitly; nothing to cache or go stale
-	}
 	list, err := c.clients("")
 	if err != nil {
 		return "", err
 	}
-	best := localApp(list, "")
+	best := localApp(list, app)
 	if best == "" {
+		if app != "" {
+			return "", fmt.Errorf("no Rex app (%s) is connected; open Rex", app)
+		}
 		return "", errors.New("no Rex app is connected on this Mac; open Rex")
 	}
 	c.mu.Lock()
@@ -730,8 +726,8 @@ func (c *Client) Perform(action string, args map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if c.worker() != nil && (len(args) == 0 || action == "pane.send_key") {
-		_, err := c.callWorker(workerReq{Op: "perform", AppID: app, Action: action, Args: args}, false)
+	if w := c.worker(); w != nil && (len(args) == 0 || action == "pane.send_key") {
+		_, err := c.callWorker(w, workerReq{Op: "perform", AppID: app, Action: action, Args: args}, false)
 		if err == nil {
 			return nil
 		}
@@ -774,9 +770,9 @@ func (c *Client) ShowZoom(p Pane, zoom bool) error {
 	c.mu.Lock()
 	app := c.App
 	c.mu.Unlock()
-	if c.worker() != nil && p.Session != "" && p.Block != "" {
+	if w := c.worker(); w != nil && p.Session != "" && p.Block != "" {
 		z := zoom
-		_, err := c.callWorker(workerReq{
+		_, err := c.callWorker(w, workerReq{
 			Op: "show", App: app, Host: p.Host,
 			Session: p.Session, Window: p.Window, Block: p.Block, Zoom: &z,
 		}, true)
@@ -801,9 +797,9 @@ func (c *Client) ShowZoom(p Pane, zoom bool) error {
 
 // Zoom sets a pane's zoom.
 func (c *Client) Zoom(p Pane, zoom bool) error {
-	if c.worker() != nil && p.Session != "" && p.Block != "" {
+	if w := c.worker(); w != nil && p.Session != "" && p.Block != "" {
 		z := zoom
-		_, err := c.callWorker(workerReq{
+		_, err := c.callWorker(w, workerReq{
 			Op: "zoom", Host: p.Host, Session: p.Session, Block: p.Block, Zoom: &z,
 		}, true)
 		return err
@@ -820,12 +816,12 @@ func (c *Client) Zoom(p Pane, zoom bool) error {
 // p has no Block.
 func (c *Client) SendKeys(p Pane, keys ...string) error {
 	if p.Block == "" {
-		if c.worker() != nil {
+		if w := c.worker(); w != nil {
 			app, err := c.AppClient()
 			if err != nil {
 				return err
 			}
-			_, err = c.callWorker(workerReq{Op: "send_keys", AppID: app, Keys: keys}, false)
+			_, err = c.callWorker(w, workerReq{Op: "send_keys", AppID: app, Keys: keys}, false)
 			if err != nil && strings.Contains(err.Error(), "client") {
 				c.ForgetApp()
 			}
@@ -838,8 +834,8 @@ func (c *Client) SendKeys(p Pane, keys ...string) error {
 		}
 		return nil
 	}
-	if c.worker() != nil && p.Session != "" {
-		_, err := c.callWorker(workerReq{
+	if w := c.worker(); w != nil && p.Session != "" {
+		_, err := c.callWorker(w, workerReq{
 			Op: "send_keys", Host: p.Host, Session: p.Session, Block: p.Block, Keys: keys,
 		}, false)
 		return err
@@ -852,8 +848,8 @@ func (c *Client) SendKeys(p Pane, keys ...string) error {
 // '-' or spanning multiple lines never collides with flags. With submit, rex
 // pastes the text and presses Enter as one piece of input (`rex send --submit`).
 func (c *Client) SendText(p Pane, text string, submit bool) error {
-	if c.worker() != nil && p.Session != "" && p.Block != "" {
-		_, err := c.callWorker(workerReq{
+	if w := c.worker(); w != nil && p.Session != "" && p.Block != "" {
+		_, err := c.callWorker(w, workerReq{
 			Op: "send_text", Host: p.Host, Session: p.Session, Block: p.Block, Text: text, Submit: submit,
 		}, false)
 		return err

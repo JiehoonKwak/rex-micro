@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/JiehoonKwak/rex-micro/internal/agents"
 	"github.com/JiehoonKwak/rex-micro/internal/config"
@@ -101,5 +102,59 @@ func TestAgentKeysEmptyWhileRexIsGone(t *testing.T) {
 	d.onSnapshot(snapshot{panes: both})
 	if p0, p1 := d.eng.AgentPane(0), d.eng.AgentPane(1); p0 == nil || p0.Block != "A" || p1 == nil || p1.Block != "B" {
 		t.Fatalf("after Rex returned the keys hold %v and %v, want A then B", p0, p1)
+	}
+}
+
+// Regression test for Rex disconnect during an unresponsive M1 worker request:
+// onSnapshot must not stall the daemon main loop waiting for the 5s timeout.
+func TestOnSnapshotDisconnectDoesNotBlockOnHungM1Request(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	fake := filepath.Join(dir, "rex")
+	script := "#!/bin/sh\nwhile IFS= read -r line; do\n  touch " + started + "\n  sleep 5\ndone\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[[layer]]\nname = \"base\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &rex.Client{Runner: rex.ExecRunner{CLI: &rex.CLI{Fixed: fake}}, Timeout: 5 * time.Second}
+	defer rc.Close()
+	d := &daemon{logger: log.New(testWriter{t}, "", 0), cfgPath: cfgPath, cfg: cfg, rex: rc, asked: true}
+	d.eng = engine.New(cfg, nil, nil, nil)
+
+	callErr := make(chan error, 1)
+	go func() {
+		callErr <- d.rex.Zoom(rex.Pane{Host: "M1", Session: "rs1", Block: "rb1"}, true)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker never received hung M1 request")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t0 := time.Now()
+	d.onSnapshot(snapshot{err: errors.New("rex stopped watching")})
+	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
+		t.Fatalf("onSnapshot blocked for %v on hung M1 worker request (want <500ms)", elapsed)
+	}
+	select {
+	case err := <-callErr:
+		if err == nil {
+			t.Fatal("hung M1 call succeeded unexpectedly after disconnect")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("hung M1 call did not unwind promptly after disconnect")
 	}
 }
