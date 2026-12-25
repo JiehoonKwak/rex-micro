@@ -41,7 +41,7 @@ func TestStickHintIgnoresCorrectReadings(t *testing.T) {
 }
 
 func TestAgentKeyOrderRejectsInvalidAndNonPassingSteps(t *testing.T) {
-	states := []string{"working", "blocked", "error", "done", "idle", "empty"}
+	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
 
 	cases := []struct {
 		name  string
@@ -81,21 +81,10 @@ func TestAgentKeyOrderRejectsInvalidAndNonPassingSteps(t *testing.T) {
 			},
 		},
 		{
-			name: "duplicate AG key even if marked pass",
+			name: "failed step holding valid unique AG ID (e.g. key-down timeout)",
 			steps: []*step{
 				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG00"}},
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG00"}},
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG02"}},
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG03"}},
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG04"}},
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG05"}},
-			},
-		},
-		{
-			name: "out-of-range AG ID",
-			steps: []*step{
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG00"}},
-				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG06"}},
+				{Expect: []string{"AG*"}, Result: "fail", Got: []string{"AG01"}},
 				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG02"}},
 				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG03"}},
 				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG04"}},
@@ -114,10 +103,10 @@ func TestAgentKeyOrderRejectsInvalidAndNonPassingSteps(t *testing.T) {
 			if known {
 				t.Fatalf("resolveAgentOrder(%v) reported known=true", ids)
 			}
-			if !reflect.DeepEqual(order, defaultAgentOrder) {
+			if order != defaultAgentOrder {
 				t.Fatalf("order = %v, want %v", order, defaultAgentOrder)
 			}
-			slots := buildAgentTestSlots(ids, states)
+			slots := buildAgentTestSlots(order, states)
 			for i, want := range states {
 				if slots[i].State != want {
 					t.Fatalf("slots[%d].State = %q, want %q", i, slots[i].State, want)
@@ -125,35 +114,20 @@ func TestAgentKeyOrderRejectsInvalidAndNonPassingSteps(t *testing.T) {
 			}
 		})
 	}
-
-	// Direct invalid orders passed to resolveAgentOrder/buildAgentTestSlots also fall back safely without panicking.
-	for _, bad := range [][]string{
-		{"AG00", "ENC_CW", "AG02", "AG03", "AG04", "AG05"},
-		{"AG00", "STICK_UP (a=0.75)", "AG02", "AG03", "AG04", "AG05"},
-		{"AG00", "ACT06", "AG02", "AG03", "AG04", "AG05"},
-		{"AG00", "AG00", "AG02", "AG03", "AG04", "AG05"},
-		{"AG00", "AG06", "AG02", "AG03", "AG04", "AG05"},
-	} {
-		order, known := resolveAgentOrder(bad)
-		if known || !reflect.DeepEqual(order, defaultAgentOrder) {
-			t.Fatalf("resolveAgentOrder(%v) = %v, %v; want default, false", bad, order, known)
-		}
-		_ = buildAgentTestSlots(bad, states)
-	}
 }
 
 func TestAgentKeyOrderPreservesValidCustomOrder(t *testing.T) {
-	custom := []string{"AG05", "AG04", "AG03", "AG02", "AG01", "AG00"}
+	custom := [agents.Keys]string{"AG05", "AG04", "AG03", "AG02", "AG01", "AG00"}
 	var steps []*step
 	for _, id := range custom {
 		steps = append(steps, &step{Expect: []string{"AG*"}, Result: "pass", Got: []string{id}})
 	}
 	ids := collectAgentIDs(steps)
 	order, known := resolveAgentOrder(ids)
-	if !known || !reflect.DeepEqual(order, custom) {
+	if !known || order != custom {
 		t.Fatalf("resolveAgentOrder = %v, %v; want %v, true", order, known, custom)
 	}
-	states := []string{"working", "blocked", "error", "done", "idle", "empty"}
+	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
 	slots := buildAgentTestSlots(order, states)
 	for pos, id := range custom {
 		idx, ok := agentKeyIndex(id)

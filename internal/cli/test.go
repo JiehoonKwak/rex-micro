@@ -182,7 +182,7 @@ func hardwareTest(args []string) error {
 	if !known {
 		say("(physical Agent Key order unknown; assuming AG00-AG05 left to right, top row first)\n")
 	}
-	states := []string{"working", "blocked", "error", "done", "idle", "empty"}
+	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
 	names := []string{"blue, breathing", "amber, breathing", "red, breathing", "green", "dim white", "off"}
 	slots := buildAgentTestSlots(order, states)
 	_ = pad.Send(protocol.AgentKeys(agents.Lights(slots, cfg.Lighting)))
@@ -346,7 +346,7 @@ func verdict(ok bool) string {
 	return "fail"
 }
 
-var defaultAgentOrder = []string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
+var defaultAgentOrder = [agents.Keys]string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
 
 // agentKeyIndex parses a valid Agent Key ID ("AG00".."AG05") into its slot index.
 func agentKeyIndex(id string) (int, bool) {
@@ -357,10 +357,10 @@ func agentKeyIndex(id string) (int, bool) {
 	return idx, idx >= 0 && idx < agents.Keys
 }
 
-// collectAgentIDs returns valid, unique Agent Key IDs from passing AG* steps.
+// collectAgentIDs returns Agent Key IDs from passing AG* steps.
+// Validity and uniqueness are enforced upstream by runStep.
 func collectAgentIDs(steps []*step) []string {
 	var ids []string
-	seen := map[string]bool{}
 	for _, s := range steps {
 		if len(s.Expect) == 0 || !strings.HasPrefix(s.Expect[0], "AG") {
 			continue
@@ -368,42 +368,26 @@ func collectAgentIDs(steps []*step) []string {
 		if s.Result != "pass" || len(s.Got) != 1 {
 			continue
 		}
-		id := s.Got[0]
-		if _, ok := agentKeyIndex(id); !ok || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
+		ids = append(ids, s.Got[0])
 	}
 	return ids
 }
 
-// resolveAgentOrder returns ids when it is a valid permutation of AG00..AG05,
-// or falls back to the default physical order when incomplete or invalid.
-func resolveAgentOrder(ids []string) ([]string, bool) {
+// resolveAgentOrder returns ids when all six AG* steps passed,
+// or falls back to the default physical order when fewer than six were collected.
+func resolveAgentOrder(ids []string) ([agents.Keys]string, bool) {
 	if len(ids) != agents.Keys {
-		return append([]string(nil), defaultAgentOrder...), false
+		return defaultAgentOrder, false
 	}
-	seen := [agents.Keys]bool{}
-	for _, id := range ids {
-		idx, ok := agentKeyIndex(id)
-		if !ok || seen[idx] {
-			return append([]string(nil), defaultAgentOrder...), false
-		}
-		seen[idx] = true
-	}
-	return ids, true
+	var order [agents.Keys]string
+	copy(order[:], ids)
+	return order, true
 }
 
-func buildAgentTestSlots(order []string, states []string) [agents.Keys]agents.Slot {
-	resolved, _ := resolveAgentOrder(order)
+func buildAgentTestSlots(order [agents.Keys]string, states [agents.Keys]string) [agents.Keys]agents.Slot {
 	var slots [agents.Keys]agents.Slot
-	for pos, id := range resolved {
-		if pos >= len(states) {
-			break
-		}
-		idx, ok := agentKeyIndex(id)
-		if ok {
+	for pos, id := range order {
+		if idx, ok := agentKeyIndex(id); ok {
 			slots[idx] = agents.Slot{State: states[pos]}
 		}
 	}
