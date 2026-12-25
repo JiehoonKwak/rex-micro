@@ -251,7 +251,7 @@ func Start(opts Options) error {
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go d.watchRex(watchCtx)
 	go d.pollFront(opts.Stop)
-	go d.serve(ln, logger)
+	go d.serve(ln)
 
 	logger.Printf("rex-micro running (config %s)", cfgPath)
 	err = d.loop(opts.Stop, opts.Update, logger)
@@ -712,7 +712,7 @@ func (d *daemon) onRequest(r request, logger *log.Logger) {
 	}
 }
 
-func (d *daemon) serve(ln net.Listener, logger *log.Logger) {
+func (d *daemon) serve(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {

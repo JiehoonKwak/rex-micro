@@ -83,12 +83,6 @@ func TestTerminatorNeverSplitAlone(t *testing.T) {
 		if body := last[2 : 2+int(last[1])]; string(body) == "\n" {
 			t.Fatalf("payload %d: last report holds only LF", n)
 		}
-		var d Decoder
-		var got []Message
-		for _, r := range reports {
-			got = append(got, d.Feed(r)...)
-		}
-		_ = got // "x..." is not JSON; reassembly is covered elsewhere
 	}
 }
 

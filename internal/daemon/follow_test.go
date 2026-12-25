@@ -100,7 +100,7 @@ func TestAgentKeysEmptyWhileRexIsGone(t *testing.T) {
 		t.Fatalf("a reload while Rex is gone gave Agent Key 1 %+v", s)
 	}
 	d.onSnapshot(snapshot{panes: both})
-	if p0, p1 := d.eng.AgentPane(0), d.eng.AgentPane(1); p0 == nil || p0.Block != "A" || p1 == nil || p1.Block != "B" {
+	if p0, p1 := d.eng.AgentSlot(0).Pane, d.eng.AgentSlot(1).Pane; p0 == nil || p0.Block != "A" || p1 == nil || p1.Block != "B" {
 		t.Fatalf("after Rex returned the keys hold %v and %v, want A then B", p0, p1)
 	}
 }
