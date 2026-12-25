@@ -361,9 +361,11 @@ func (d *Doc) set(i int, table []string, name, value string) error {
 		}
 		if tableAt > s.from {
 			tableAt -= s.to - s.from + 1
+		}
+		if tableEnd >= s.from {
 			tableEnd -= s.to - s.from + 1
 		}
-		if ownEnd > s.from {
+		if ownEnd >= s.from {
 			ownEnd -= s.to - s.from + 1
 		}
 		if sibEnd > s.from {

@@ -172,24 +172,19 @@ func hardwareTest(args []string) error {
 			detail += fmt.Sprintf("  (the pad also typed %q into the terminal)", s.Typed)
 		}
 		say("%s  %s\n", strings.ToUpper(s.Result), detail)
-		if strings.HasPrefix(s.Expect[0], "AG") && len(s.Got) > 0 {
-			rep.AgentIDs = append(rep.AgentIDs, s.Got[0])
-		}
+	}
+	if len(steps) > 0 {
+		rep.AgentIDs = collectAgentIDs(steps)
 	}
 
 	say("\nPart 2 of 2: lights. Answer y or n.\n\n")
-	order := rep.AgentIDs
-	if len(order) != agents.Keys {
-		order = []string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
+	order, known := resolveAgentOrder(rep.AgentIDs)
+	if !known {
 		say("(physical Agent Key order unknown; assuming AG00-AG05 left to right, top row first)\n")
 	}
-	states := []string{"working", "blocked", "error", "done", "idle", "empty"}
+	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
 	names := []string{"blue, breathing", "amber, breathing", "red, breathing", "green", "dim white", "off"}
-	var slots [agents.Keys]agents.Slot
-	for pos, id := range order {
-		idx := int(id[3] - '0')
-		slots[idx] = agents.Slot{State: states[pos]}
-	}
+	slots := buildAgentTestSlots(order, states)
 	_ = pad.Send(protocol.AgentKeys(agents.Lights(slots, cfg.Lighting)))
 	purple := protocol.Light{Effect: 1, Brightness: 0.6, Color: 0x8B5CF6}
 	_ = pad.Send(protocol.Ambient(purple, purple))
@@ -328,8 +323,11 @@ func runStep(s *step, inputs <-chan protocol.Input, typed <-chan byte, cfg *conf
 			}
 			if want["AG*"] {
 				id := s.Got[0]
-				ok := len(s.Got) == 1 && strings.HasPrefix(id, "AG") && !seenAG[id]
-				seenAG[id] = true
+				_, valid := agentKeyIndex(id)
+				ok := len(s.Got) == 1 && valid && !seenAG[id]
+				if ok {
+					seenAG[id] = true
+				}
 				return verdict(ok)
 			}
 			ok := len(got) == len(want)
@@ -346,6 +344,54 @@ func verdict(ok bool) string {
 		return "pass"
 	}
 	return "fail"
+}
+
+var defaultAgentOrder = [agents.Keys]string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
+
+// agentKeyIndex parses a valid Agent Key ID ("AG00".."AG05") into its slot index.
+func agentKeyIndex(id string) (int, bool) {
+	if len(id) != 4 || id[0] != 'A' || id[1] != 'G' || id[2] < '0' || id[2] > '9' || id[3] < '0' || id[3] > '9' {
+		return 0, false
+	}
+	idx := int(id[2]-'0')*10 + int(id[3]-'0')
+	return idx, idx >= 0 && idx < agents.Keys
+}
+
+// collectAgentIDs returns Agent Key IDs from passing AG* steps.
+// Validity and uniqueness are enforced upstream by runStep.
+func collectAgentIDs(steps []*step) []string {
+	var ids []string
+	for _, s := range steps {
+		if len(s.Expect) == 0 || !strings.HasPrefix(s.Expect[0], "AG") {
+			continue
+		}
+		if s.Result != "pass" || len(s.Got) != 1 {
+			continue
+		}
+		ids = append(ids, s.Got[0])
+	}
+	return ids
+}
+
+// resolveAgentOrder returns ids when all six AG* steps passed,
+// or falls back to the default physical order when fewer than six were collected.
+func resolveAgentOrder(ids []string) ([agents.Keys]string, bool) {
+	if len(ids) != agents.Keys {
+		return defaultAgentOrder, false
+	}
+	var order [agents.Keys]string
+	copy(order[:], ids)
+	return order, true
+}
+
+func buildAgentTestSlots(order [agents.Keys]string, states [agents.Keys]string) [agents.Keys]agents.Slot {
+	var slots [agents.Keys]agents.Slot
+	for pos, id := range order {
+		if idx, ok := agentKeyIndex(id); ok {
+			slots[idx] = agents.Slot{State: states[pos]}
+		}
+	}
+	return slots
 }
 
 func yes(typed <-chan byte, say func(string, ...any), q string) bool {

@@ -326,3 +326,38 @@ func TestGestureSubtablesKeepComments(t *testing.T) {
 		t.Fatalf("%s", d.String())
 	}
 }
+
+func TestSetKeyReplacesTrailingDottedKeyAtEOF(t *testing.T) {
+	// No trailing newline: keys.ACT06.press is the very last line of the file (ownEnd == s.from).
+	text := "[[layer]]\nname = \"a\"\nkeys.ACT06.press = { key = \"a\" }"
+	d := Parse(text)
+	if err := d.SetKey(0, "ACT06", `{ key = "z" }`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := mustParse(t, d.String())
+	if got := cfg.Layers[0].Keys["ACT06"].Action.Key; len(got) != 1 || got[0] != "z" {
+		t.Fatalf("ACT06 = %+v\n%s", cfg.Layers[0].Keys["ACT06"], d.String())
+	}
+	if want := "[[layer]]\nname = \"a\"\nkeys.ACT06 = { key = \"z\" }"; d.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", d.String(), want)
+	}
+}
+
+func TestSetKeyReplacesTrailingDottedKeyBeforeNextLayer(t *testing.T) {
+	// Immediately followed by another [[layer]] with no blank line between them.
+	text := "[[layer]]\nname = \"a\"\nkeys.ACT06.press = { key = \"a\" }\n[[layer]]\nname = \"b\"\n"
+	d := Parse(text)
+	if err := d.SetKey(0, "ACT06", `{ key = "z" }`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := mustParse(t, d.String())
+	if len(cfg.Layers) != 2 {
+		t.Fatalf("layers = %d\n%s", len(cfg.Layers), d.String())
+	}
+	if cfg.Layers[0].Keys["ACT06"] == nil || cfg.Layers[0].Keys["ACT06"].Action.Key[0] != "z" {
+		t.Fatalf("layer 0 missing ACT06:\n%s", d.String())
+	}
+	if cfg.Layers[1].Keys["ACT06"] != nil {
+		t.Fatalf("ACT06 leaked into layer 1:\n%s", d.String())
+	}
+}

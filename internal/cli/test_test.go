@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/JiehoonKwak/rex-micro/internal/agents"
+	"github.com/JiehoonKwak/rex-micro/internal/config"
 	"github.com/JiehoonKwak/rex-micro/internal/engine"
+	"github.com/JiehoonKwak/rex-micro/internal/protocol"
 )
 
 func TestStickCentersMatchTheEngine(t *testing.T) {
@@ -33,5 +37,124 @@ func TestStickHintIgnoresCorrectReadings(t *testing.T) {
 	}
 	if h := stickHint(steps); !strings.Contains(h, "= 0.7") {
 		t.Errorf("rotated stick: hint %q", h)
+	}
+}
+
+func TestAgentKeyOrderRejectsInvalidAndNonPassingSteps(t *testing.T) {
+	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
+
+	cases := []struct {
+		name  string
+		steps []*step
+	}{
+		{
+			name: "dial bump during AG step",
+			steps: []*step{
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG00"}},
+				{Expect: []string{"AG*"}, Result: "fail", Got: []string{"ENC_CW"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG02"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG03"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG04"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG05"}},
+			},
+		},
+		{
+			name: "stick bump during AG step",
+			steps: []*step{
+				{Expect: []string{"AG*"}, Result: "fail", Got: []string{"STICK_UP (a=0.75)"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG01"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG02"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG03"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG04"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG05"}},
+			},
+		},
+		{
+			name: "action key during AG step",
+			steps: []*step{
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG00"}},
+				{Expect: []string{"AG*"}, Result: "fail", Got: []string{"ACT06"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG02"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG03"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG04"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG05"}},
+			},
+		},
+		{
+			name: "failed step holding valid unique AG ID (e.g. key-down timeout)",
+			steps: []*step{
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG00"}},
+				{Expect: []string{"AG*"}, Result: "fail", Got: []string{"AG01"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG02"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG03"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG04"}},
+				{Expect: []string{"AG*"}, Result: "pass", Got: []string{"AG05"}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ids := collectAgentIDs(tc.steps)
+			if len(ids) == agents.Keys {
+				t.Fatalf("collectAgentIDs(%s) returned full set %v", tc.name, ids)
+			}
+			order, known := resolveAgentOrder(ids)
+			if known {
+				t.Fatalf("resolveAgentOrder(%v) reported known=true", ids)
+			}
+			if order != defaultAgentOrder {
+				t.Fatalf("order = %v, want %v", order, defaultAgentOrder)
+			}
+			slots := buildAgentTestSlots(order, states)
+			for i, want := range states {
+				if slots[i].State != want {
+					t.Fatalf("slots[%d].State = %q, want %q", i, slots[i].State, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentKeyOrderPreservesValidCustomOrder(t *testing.T) {
+	custom := [agents.Keys]string{"AG05", "AG04", "AG03", "AG02", "AG01", "AG00"}
+	var steps []*step
+	for _, id := range custom {
+		steps = append(steps, &step{Expect: []string{"AG*"}, Result: "pass", Got: []string{id}})
+	}
+	ids := collectAgentIDs(steps)
+	order, known := resolveAgentOrder(ids)
+	if !known || order != custom {
+		t.Fatalf("resolveAgentOrder = %v, %v; want %v, true", order, known, custom)
+	}
+	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
+	slots := buildAgentTestSlots(order, states)
+	for pos, id := range custom {
+		idx, ok := agentKeyIndex(id)
+		if !ok || slots[idx].State != states[pos] {
+			t.Fatalf("slot for %s (idx %d) = %q, want %q", id, idx, slots[idx].State, states[pos])
+		}
+	}
+}
+
+func TestRunStepRejectsOutOfRangeAgentKey(t *testing.T) {
+	cfg, _ := config.Parse("")
+	// Unbuffered channel so inputs are not drained by runStep's startup loop.
+	inputs := make(chan protocol.Input)
+	typed := make(chan byte)
+	seen := map[string]bool{}
+	s := &step{Expect: []string{"AG*"}}
+	go func() {
+		inputs <- protocol.Input{Kind: protocol.InputKey, Key: "AG06", Down: true}
+		inputs <- protocol.Input{Kind: protocol.InputKey, Key: "AG06", Down: false}
+	}()
+	if got := runStep(s, inputs, typed, cfg, seen); got != "fail" {
+		t.Fatalf("runStep(AG06) = %q, want fail", got)
+	}
+	if !reflect.DeepEqual(s.Got, []string{"AG06"}) {
+		t.Fatalf("s.Got = %v, want [AG06] (must evaluate key, not time out)", s.Got)
+	}
+	if seen["AG06"] {
+		t.Fatal("invalid key should not be recorded in seenAG")
 	}
 }
