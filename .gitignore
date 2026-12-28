@@ -4,4 +4,6 @@ dist/
 STATE.md
 VISION.md
 .agents/interview/
+.agents/dream/
+synced/
 .public-deny

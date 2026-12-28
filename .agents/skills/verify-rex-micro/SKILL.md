@@ -35,4 +35,4 @@ Safety while driving the user's real Rex app:
 
 ## Evidence and cleanup
 
-Keep the helper's output in the report or the verification record: `python3 ~/.agents/scripts/agent_lint verify record <recipe> --result pass|fail|skip --note "<command and result>"`. Check the restored view and remove any temporary test session. Synthetic presses do not increment binding usage, so usage counts cannot confirm them.
+Keep the helper's output in the report or verification record. Check the restored view and remove any temporary test session. Synthetic presses do not increment binding usage, so usage counts cannot confirm them.
