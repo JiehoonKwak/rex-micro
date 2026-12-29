@@ -104,23 +104,11 @@ func hardwareTest(args []string) error {
 	rep.Firmware = st.Version
 	fmt.Printf("Work Louder Micro over %s, firmware %s. The daemon is paused while this runs.\n\n", rep.Transport, st.Version)
 
-	old, err := term.MakeRaw(int(os.Stdin.Fd()))
+	typed, restore, err := rawInput()
 	if err != nil {
 		return err
 	}
-	restore := func() { _ = term.Restore(int(os.Stdin.Fd()), old) }
 	defer restore()
-	typed := make(chan byte, 64)
-	go func() {
-		b := make([]byte, 1)
-		for {
-			if n, err := os.Stdin.Read(b); err != nil || n == 0 {
-				return
-			}
-			typed <- b[0]
-		}
-	}()
-	say := func(format string, a ...any) { fmt.Print(strings.ReplaceAll(fmt.Sprintf(format, a...), "\n", "\r\n")) }
 
 	cfg, _ := config.Parse("")
 	steps := []*step{
@@ -147,7 +135,7 @@ func hardwareTest(args []string) error {
 	if len(args) > 0 && args[0] == "--lights" {
 		// Lights only. Agent Key IDs follow the physical order on firmware 0.6.2.
 		steps = nil
-		rep.AgentIDs = []string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
+		rep.AgentIDs = config.AgentKeys[:]
 	} else {
 		say("Part 1 of 2: inputs. Do what each line asks. s = skip, q = quit.\n\n")
 	}
@@ -189,12 +177,12 @@ func hardwareTest(args []string) error {
 	purple := protocol.Light{Effect: 1, Brightness: 0.6, Color: 0x8B5CF6}
 	_ = pad.Send(protocol.Ambient(purple, purple))
 	say("Agent Keys, top row left to right then second row left to right, should be:\n  %s\n", strings.Join(names, " | "))
-	rep.Lights["agent_keys_states"] = yes(typed, say, "Do they match? [y/n] ")
-	rep.Lights["backlight_purple"] = yes(typed, say, "Is the key backlight or underglow purple? [y/n] ")
+	rep.Lights["agent_keys_states"] = yes(typed, "Do they match? [y/n] ")
+	rep.Lights["backlight_purple"] = yes(typed, "Is the key backlight or underglow purple? [y/n] ")
 	var dark [agents.Keys]protocol.Light
 	_ = pad.Send(protocol.AgentKeys(dark))
 	_ = pad.Send(protocol.Ambient(protocol.Light{}, protocol.Light{}))
-	rep.Lights["lights_off"] = yes(typed, say, "Are all lights now off? [y/n] ")
+	rep.Lights["lights_off"] = yes(typed, "Are all lights now off? [y/n] ")
 
 	rep.Passed = true
 	var onboard []string
@@ -323,7 +311,7 @@ func runStep(s *step, inputs <-chan protocol.Input, typed <-chan byte, cfg *conf
 			}
 			if want["AG*"] {
 				id := s.Got[0]
-				_, valid := agentKeyIndex(id)
+				_, valid := config.AgentIndex(id)
 				ok := len(s.Got) == 1 && valid && !seenAG[id]
 				if ok {
 					seenAG[id] = true
@@ -346,17 +334,6 @@ func verdict(ok bool) string {
 	return "fail"
 }
 
-var defaultAgentOrder = [agents.Keys]string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
-
-// agentKeyIndex parses a valid Agent Key ID ("AG00".."AG05") into its slot index.
-func agentKeyIndex(id string) (int, bool) {
-	if len(id) != 4 || id[0] != 'A' || id[1] != 'G' || id[2] < '0' || id[2] > '9' || id[3] < '0' || id[3] > '9' {
-		return 0, false
-	}
-	idx := int(id[2]-'0')*10 + int(id[3]-'0')
-	return idx, idx >= 0 && idx < agents.Keys
-}
-
 // collectAgentIDs returns Agent Key IDs from passing AG* steps.
 // Validity and uniqueness are enforced upstream by runStep.
 func collectAgentIDs(steps []*step) []string {
@@ -377,7 +354,7 @@ func collectAgentIDs(steps []*step) []string {
 // or falls back to the default physical order when fewer than six were collected.
 func resolveAgentOrder(ids []string) ([agents.Keys]string, bool) {
 	if len(ids) != agents.Keys {
-		return defaultAgentOrder, false
+		return config.AgentKeys, false
 	}
 	var order [agents.Keys]string
 	copy(order[:], ids)
@@ -387,15 +364,41 @@ func resolveAgentOrder(ids []string) ([agents.Keys]string, bool) {
 func buildAgentTestSlots(order [agents.Keys]string, states [agents.Keys]string) [agents.Keys]agents.Slot {
 	var slots [agents.Keys]agents.Slot
 	for pos, id := range order {
-		if idx, ok := agentKeyIndex(id); ok {
+		if idx, ok := config.AgentIndex(id); ok {
 			slots[idx] = agents.Slot{State: states[pos]}
 		}
 	}
 	return slots
 }
 
-func yes(typed <-chan byte, say func(string, ...any), q string) bool {
-	say(q)
+// rawInput reads one key at a time for the interactive pad diagnostics.
+func rawInput() (<-chan byte, func(), error) {
+	in := os.Stdin
+	fd := int(in.Fd())
+	old, err := term.MakeRaw(fd)
+	if err != nil {
+		return nil, nil, err
+	}
+	typed := make(chan byte, 64)
+	go func() {
+		var b [1]byte
+		for {
+			if n, err := in.Read(b[:]); err != nil || n == 0 {
+				return
+			}
+			typed <- b[0]
+		}
+	}()
+	return typed, sync.OnceFunc(func() { _ = term.Restore(fd, old) }), nil
+}
+
+// A raw terminal needs an explicit carriage return on each new line.
+func say(format string, a ...any) {
+	fmt.Print(strings.ReplaceAll(fmt.Sprintf(format, a...), "\n", "\r\n"))
+}
+
+func yes(typed <-chan byte, q string) bool {
+	say("%s", q)
 	for b := range typed {
 		switch b {
 		case 'y', 'Y':
@@ -542,22 +545,12 @@ func waitConnected(pad *micro.Pad) <-chan struct{} {
 // lightProbe asks the user about simple lighting patterns, one at a time, to
 // find what the firmware does with v.oai.thstatus. Answers go to the report file.
 func lightProbe(pad *micro.Pad) error {
-	old, err := term.MakeRaw(int(os.Stdin.Fd()))
+	typed, restore, err := rawInput()
 	if err != nil {
 		return err
 	}
-	defer term.Restore(int(os.Stdin.Fd()), old)
-	typed := make(chan byte, 16)
-	go func() {
-		b := make([]byte, 1)
-		for {
-			if n, err := os.Stdin.Read(b); err != nil || n == 0 {
-				return
-			}
-			typed <- b[0]
-		}
-	}()
-	say := func(format string, a ...any) { fmt.Print(strings.ReplaceAll(fmt.Sprintf(format, a...), "\n", "\r\n")) }
+	defer restore()
+
 	all := func(l protocol.Light) [agents.Keys]protocol.Light {
 		var out [agents.Keys]protocol.Light
 		for i := range out {

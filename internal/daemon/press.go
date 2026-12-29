@@ -4,12 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/JiehoonKwak/rex-micro/internal/agents"
 	"github.com/JiehoonKwak/rex-micro/internal/config"
+	"github.com/JiehoonKwak/rex-micro/internal/engine"
 	"github.com/JiehoonKwak/rex-micro/internal/protocol"
 )
 
@@ -40,7 +41,7 @@ type step struct {
 
 // pressSteps turns a key and gesture into the inputs the pad would send.
 func pressSteps(key, gesture string, t config.TimingConfig, stickOffset float64) ([]step, error) {
-	if !contains(config.KeyNames, key) {
+	if !slices.Contains(config.KeyNames, key) {
 		return nil, fmt.Errorf("unknown key %q; keys are %s", key, strings.Join(config.KeyNames, ", "))
 	}
 	if gesture != "press" && gesture != "double" && gesture != "hold" {
@@ -76,15 +77,6 @@ func pressSteps(key, gesture string, t config.TimingConfig, stickOffset float64)
 		return []step{{in: down}, {wait: t.Hold.Duration + 50*time.Millisecond, in: up}}, nil
 	}
 	return []step{{in: down}, {wait: tap, in: up}}, nil
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // pressLog collects engine log lines while a press runs.
@@ -149,8 +141,9 @@ func (d *daemon) onPress(r request) {
 		return
 	}
 	out.Layer = d.cfg.Layers[d.eng.Layer()].Name
-	out.Binding = d.eng.Describe(key)
-	if i, ok := agentKey(key); ok {
+	binding, _ := d.eng.Binding(key)
+	out.Binding = engine.Describe(binding)
+	if i, ok := config.AgentIndex(key); ok {
 		if d.slots[i].Pane != nil {
 			ss := slotStatus(key, d.slots[i])
 			out.Agent = &ss
@@ -181,11 +174,4 @@ func (d *daemon) onPress(r request) {
 		out.Log = d.presses.stop()
 		r.reply <- out
 	}()
-}
-
-func agentKey(name string) (int, bool) {
-	if len(name) == 4 && strings.HasPrefix(name, "AG0") && name[3] >= '0' && name[3] < '0'+agents.Keys {
-		return int(name[3] - '0'), true
-	}
-	return 0, false
 }

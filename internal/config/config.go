@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -132,18 +133,18 @@ func (m *Match) Matches(app, program string) bool {
 
 // Action is one thing a key does. Exactly one field is set.
 type Action struct {
-	Action  string            `toml:"action"`
-	Args    map[string]string `toml:"args"`
-	Key     StringList        `toml:"key"`
-	Target  string            `toml:"target"`
-	Text    string            `toml:"text"`
+	Action string            `toml:"action"`
+	Args   map[string]string `toml:"args"`
+	Key    StringList        `toml:"key"`
+	Target string            `toml:"target"`
+	Text   string            `toml:"text"`
 	// Submit sends text with `rex send --submit`, pasting it and pressing
 	// Enter as one piece of input.
-	Submit  bool              `toml:"submit" json:",omitempty"`
-	Rex     []string          `toml:"rex"`
-	Shell   string            `toml:"shell"`
-	Detach  bool              `toml:"detach"`
-	Builtin string            `toml:"builtin"`
+	Submit  bool     `toml:"submit" json:",omitempty"`
+	Rex     []string `toml:"rex"`
+	Shell   string   `toml:"shell"`
+	Detach  bool     `toml:"detach"`
+	Builtin string   `toml:"builtin"`
 	// Shortcut is a key combination sent to the frontmost app, e.g. "cmd+shift+]".
 	Shortcut string `toml:"shortcut"`
 	// Held keeps the shortcut pressed for as long as the pad key is, so an
@@ -246,6 +247,14 @@ func (k *KeyBinding) Gesture(name string) *Action {
 	return nil
 }
 
+// StandardAgent reports whether the binding only shows an agent on press
+// and zooms it on double press.
+func (k *KeyBinding) StandardAgent() bool {
+	p, d := k.Gesture("press"), k.Gesture("double")
+	return p != nil && d != nil && p.Builtin == "agent.show" && d.Builtin == "agent.show_zoom" &&
+		k.Hold == nil && k.Down == nil && k.Up == nil
+}
+
 // StringList accepts a string or an array of strings.
 type StringList []string
 
@@ -288,12 +297,45 @@ var Caps = map[string]string{
 	"STICK_UP": "▲ stick up", "STICK_DOWN": "▼ stick down", "STICK_LEFT": "◀ stick left", "STICK_RIGHT": "▶ stick right",
 }
 
+// AgentKeys lists the key IDs in slot order.
+var AgentKeys = [...]string{"AG00", "AG01", "AG02", "AG03", "AG04", "AG05"}
+
+// AgentIndex returns the slot for an Agent Key.
+func AgentIndex(key string) (int, bool) {
+	i := slices.Index(AgentKeys[:], key)
+	return i, i >= 0
+}
+
 // Keys every layer may bind.
-var KeyNames = []string{
-	"AG00", "AG01", "AG02", "AG03", "AG04", "AG05",
+var KeyNames = slices.Concat(AgentKeys[:], []string{
 	"ACT06", "ACT07", "ACT08", "ACT09", "MIC", "ACT12",
 	"ENC_CLK", "ENC_CW", "ENC_CC",
 	"STICK_UP", "STICK_DOWN", "STICK_LEFT", "STICK_RIGHT",
+})
+
+// Binding resolves a key on the given layer, falling through to the base.
+// The owner is -1 for an Agent Key default or an unbound key.
+func (c *Config) Binding(layer int, key string) (*KeyBinding, int) {
+	_, agent := AgentIndex(key)
+	if !agent || !c.Agents.Always {
+		if b := c.Layers[layer].Keys[key]; b != nil {
+			return b, layer
+		}
+		if b := c.Layers[0].Keys[key]; b != nil {
+			return b, 0
+		}
+	}
+	if !agent {
+		return nil, -1
+	}
+	action := func(name string) *Action {
+		switch name {
+		case "show", "show_zoom":
+			return &Action{Builtin: "agent." + name}
+		}
+		return nil
+	}
+	return &KeyBinding{Press: action(c.Agents.Press), Double: action(c.Agents.Double)}, -1
 }
 
 var States = []string{"working", "blocked", "error", "done", "idle", "empty"}
@@ -304,11 +346,11 @@ var BlockedKinds = []string{"permission", "question", "auth"}
 
 // knownState reports whether name is a state or a blocked_<kind> state.
 func knownState(name string) bool {
-	if contains(States, name) {
+	if slices.Contains(States, name) {
 		return true
 	}
 	kind, ok := strings.CutPrefix(name, "blocked_")
-	return ok && contains(BlockedKinds, kind)
+	return ok && slices.Contains(BlockedKinds, kind)
 }
 
 // Path returns the config file location.
@@ -466,7 +508,7 @@ func (c *Config) Validate() error {
 		}
 		sort.Strings(names)
 		for _, key := range names {
-			if !contains(KeyNames, key) {
+			if !slices.Contains(KeyNames, key) {
 				hint := ""
 				if key == "ACT10" || key == "ACT11" {
 					hint = " (the wide key is MIC)"
@@ -645,15 +687,6 @@ func (l Light) Resolve(master float64) (protocol.Light, error) {
 		out.Color = c
 	}
 	return out, nil
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // unit reports whether v is in [0, 1]; NaN is not.

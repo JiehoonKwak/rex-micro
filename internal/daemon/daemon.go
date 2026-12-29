@@ -139,7 +139,7 @@ type daemon struct {
 	padResync bool    // a keymap sync was put off by a pause
 
 	// The keys overlay (overlay.go).
-	keys     keysView
+	keys     *overlayHelper
 	keysOut  chan string
 	keysPage string // the page last sent to the overlay, "" when hidden
 }
@@ -240,8 +240,7 @@ func Start(opts Options) error {
 		}
 	}
 	go d.saveUsage(opts.Stop)
-	helper := &overlayHelper{exe: exe, logf: logger.Printf}
-	d.keys = helper
+	d.keys = &overlayHelper{exe: exe, logf: logger.Printf}
 	d.warmKeys()
 	d.askTrust(logger)
 	go d.runEffects()
@@ -272,7 +271,7 @@ func Start(opts Options) error {
 	d.effects.close()
 	d.rex.Close()
 	d.lightsOff()
-	helper.stop()
+	d.keys.stop()
 	d.pad.Close()
 	if err := d.usage.Save(UsagePath(), time.Now()); err != nil && d.usage.Err() == nil {
 		logger.Printf("usage record: %v", err)

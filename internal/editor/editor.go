@@ -231,42 +231,19 @@ func layerPaths(names ...string) func(string, string, string) bool {
 
 func (m *Model) key() string { return slots[m.sel].key }
 
-// own is the selected layer's binding for key; from says where the effective
-// binding comes from: "layer", "base", "agent" or "".
-func (m *Model) binding(key string) (b *config.KeyBinding, from string) {
-	if _, ag := agentKey(key); ag && m.cfg.Agents.Always {
-		return agentBinding(m.cfg), "agent"
-	}
-	if b := m.cfg.Layers[m.layer].Keys[key]; b != nil {
+// binding names the source of the effective binding for the editor.
+func (m *Model) binding(key string) (*config.KeyBinding, string) {
+	b, owner := m.cfg.Binding(m.layer, key)
+	switch {
+	case b == nil:
+		return nil, ""
+	case owner == m.layer:
 		return b, "layer"
-	}
-	if b := m.cfg.Layers[0].Keys[key]; b != nil {
+	case owner == 0:
 		return b, "base"
+	default:
+		return b, "agent"
 	}
-	if _, ag := agentKey(key); ag {
-		return agentBinding(m.cfg), "agent"
-	}
-	return nil, ""
-}
-
-func agentKey(key string) (int, bool) {
-	if len(key) == 4 && strings.HasPrefix(key, "AG0") && key[3] >= '0' && key[3] <= '5' {
-		return int(key[3] - '0'), true
-	}
-	return 0, false
-}
-
-func agentBinding(cfg *config.Config) *config.KeyBinding {
-	act := func(v string) *config.Action {
-		switch v {
-		case "show":
-			return &config.Action{Builtin: "agent.show"}
-		case "show_zoom":
-			return &config.Action{Builtin: "agent.show_zoom"}
-		}
-		return nil
-	}
-	return &config.KeyBinding{Press: act(cfg.Agents.Press), Double: act(cfg.Agents.Double)}
 }
 
 // explicit copies b with every gesture in its own field.

@@ -14,11 +14,6 @@ import (
 	"github.com/JiehoonKwak/rex-micro/internal/macos"
 )
 
-// keysView shows the keys overlay (builtin keys.show). show with "" hides it.
-type keysView interface {
-	show(page string)
-}
-
 // overlayHelper runs `rex-micro _overlay`, the window process, and feeds it
 // pages. AppKit wants the main thread, which the daemon's loop does not give
 // it, and a crash in the window stays out of the daemon. It starts on first
@@ -80,8 +75,8 @@ func (o *overlayHelper) startLocked() error {
 // warmKeys starts the overlay helper ahead of the first keys.show, when the
 // config has one, so the first hold shows at once.
 func (d *daemon) warmKeys() {
-	if h, ok := d.keys.(*overlayHelper); ok && usesKeysShow(d.cfg.Layers) {
-		go func() { _ = h.start() }()
+	if d.keys != nil && usesKeysShow(d.cfg.Layers) {
+		go func() { _ = d.keys.start() }()
 	}
 }
 

@@ -220,7 +220,7 @@ func (m *Model) details() string {
 		}
 		lines = append(lines, line)
 	}
-	if _, ag := agentKey(key); ag && from == "layer" {
+	if _, ag := config.AgentIndex(key); ag && from == "layer" {
 		lines = append(lines, "", dim.Render("This layer rebinds the Agent Key; it lights in the layer color."))
 	}
 	if key == "MIC" || key == "ACT07" {

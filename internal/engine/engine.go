@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -241,7 +240,7 @@ func (e *Engine) Input(in protocol.Input, now time.Time) {
 	switch in.Kind {
 	case protocol.InputDial:
 		e.keysInput(in.Key, false)
-		e.fireNow(in.Key, e.binding(in.Key))
+		e.fireNow(in.Key)
 	case protocol.InputStick:
 		e.keysInput("STICK", false)
 		e.stick(in)
@@ -287,13 +286,12 @@ func (e *Engine) keyDown(name string, now time.Time) {
 	if !s.tapAt.IsZero() && now.Sub(s.tapAt) >= e.cfg.Timing.DoublePress.Duration {
 		e.Advance(now) // the tap expired before its timer ran: not a double
 	}
-	b := e.binding(name)
 	first := s.tapAt.IsZero()
 	if first {
 		// A double completes with the binding and context it started with.
-		s.binding, s.agent, s.pressed = b, "", false
+		s.agent, s.pressed = "", false
 		e.begin(name, s)
-		if i, ok := agentIndex(name); ok && e.slots[i].Pane != nil {
+		if i, ok := config.AgentIndex(name); ok && e.slots[i].Pane != nil {
 			s.agent = e.slots[i].Pane.Block
 		}
 	}
@@ -320,16 +318,8 @@ func (e *Engine) keyDown(name string, now time.Time) {
 // with other gestures (hold, down, up) waits as before: an early show would
 // change the agent those act on.
 func eager(name string, b *config.KeyBinding) bool {
-	if _, ok := agentIndex(name); !ok {
-		return false
-	}
-	for _, g := range []string{"hold", "down", "up"} {
-		if gestureAction(b, g) != nil {
-			return false
-		}
-	}
-	p, d := b.Gesture("press"), b.Gesture("double")
-	return p != nil && d != nil && p.Builtin == "agent.show" && d.Builtin == "agent.show_zoom"
+	_, agent := config.AgentIndex(name)
+	return agent && b.StandardAgent()
 }
 
 func (e *Engine) keyUp(name string, now time.Time) {
@@ -454,7 +444,7 @@ func (e *Engine) stick(in protocol.Input) {
 	}
 	e.stickDir = Direction(in.Angle, e.cfg.Stick.AngleOffset)
 	name := "STICK_" + e.stickDir
-	e.fireNow(name, e.binding(name))
+	e.fireNow(name)
 }
 
 // Direction quantizes a 0-1 joystick angle into UP, RIGHT, DOWN or LEFT.
@@ -471,26 +461,14 @@ func Direction(angle, offset float64) string {
 	return [...]string{"UP", "RIGHT", "DOWN", "LEFT"}[int(a*4)%4]
 }
 
-// binding finds a key's binding in the active layer, falling through to the
-// base layer, then to the Agent Key defaults.
 func (e *Engine) binding(name string) *config.KeyBinding {
-	if b, _ := e.layerBinding(name); b != nil {
-		return b
-	}
-	if _, ok := agentIndex(name); ok {
-		return e.agentDefault()
-	}
-	return nil
+	b, _ := e.Binding(name)
+	return b
 }
 
-// Binding is what key name does in the active layer, and the layer that
-// gives it: the active one, 0 when it falls through, -1 for the Agent Key
-// default.
+// Binding returns a key's effective binding and the layer providing it.
 func (e *Engine) Binding(name string) (*config.KeyBinding, int) {
-	if b, l := e.layerBinding(name); b != nil {
-		return b, l
-	}
-	return e.binding(name), -1
+	return e.cfg.Binding(e.layer, name)
 }
 
 // AgentSlot is what Agent Key i stands for: its pane (nil when none) and
@@ -502,26 +480,11 @@ func (e *Engine) AgentSlot(i int) agents.Slot {
 	return e.slots[i]
 }
 
-// layerBinding is the binding a layer gives the key, and that layer's index.
-// With agents.always the Agent Keys have none.
-func (e *Engine) layerBinding(name string) (*config.KeyBinding, int) {
-	if _, ok := agentIndex(name); ok && e.cfg.Agents.Always {
-		return nil, -1
-	}
-	if b := e.cfg.Layers[e.layer].Keys[name]; b != nil {
-		return b, e.layer
-	}
-	if b := e.cfg.Layers[0].Keys[name]; b != nil {
-		return b, 0
-	}
-	return nil, -1
-}
-
 // Rebound reports whether Agent Key i does something other than show its
 // agent in the active layer, and the color of the layer that rebinds it.
 func (e *Engine) Rebound(i int) (color string, ok bool) {
-	b, l := e.layerBinding(fmt.Sprintf("AG%02d", i))
-	if b == nil {
+	b, l := e.Binding(config.AgentKeys[i])
+	if l < 0 {
 		return "", false
 	}
 	for _, g := range []string{"press", "double", "hold", "down", "up"} {
@@ -532,19 +495,9 @@ func (e *Engine) Rebound(i int) (color string, ok bool) {
 	return "", false // it still only shows its agent
 }
 
-func agentDefault(v string) *config.Action {
-	switch v {
-	case "show":
-		return &config.Action{Builtin: "agent.show"}
-	case "show_zoom":
-		return &config.Action{Builtin: "agent.show_zoom"}
-	}
-	return nil
-}
-
 // fireNow fires the press of a control with no held state (dial, stick).
-func (e *Engine) fireNow(name string, b *config.KeyBinding) {
-	s := &keyState{binding: b}
+func (e *Engine) fireNow(name string) {
+	s := &keyState{}
 	e.begin(name, s)
 	e.fire(name, "press", s)
 }
@@ -566,7 +519,8 @@ func gestureAction(b *config.KeyBinding, gesture string) *config.Action {
 // selected agent pane.
 func (e *Engine) begin(name string, s *keyState) {
 	s.app, s.program, s.layer, s.target = e.app, e.program, e.cfg.Layers[e.layer].Name, nil
-	_, owner := e.layerBinding(name)
+	b, owner := e.Binding(name)
+	s.binding = b
 	s.owner = e.cfg.Layers[max(owner, 0)].Name
 	if p := e.agentPane(); p != nil {
 		cp := *p
@@ -670,21 +624,11 @@ func (e *Engine) Uses(i int) []usage.Use {
 // OwnBinding is what layer i itself binds key name to, nil for a key it
 // leaves to the base; the base also has the Agent Keys' [agents] defaults.
 func (e *Engine) OwnBinding(i int, name string) *config.KeyBinding {
-	_, agent := agentIndex(name)
-	if i == 0 && agent && e.cfg.Agents.Always {
-		return e.agentDefault()
-	}
-	if agent && e.cfg.Agents.Always {
-		return nil
-	}
-	if b := e.cfg.Layers[i].Keys[name]; b != nil || i > 0 || !agent {
+	b, owner := e.cfg.Binding(i, name)
+	if owner == i || (i == 0 && owner == -1) {
 		return b
 	}
-	return e.agentDefault()
-}
-
-func (e *Engine) agentDefault() *config.KeyBinding {
-	return &config.KeyBinding{Press: agentDefault(e.cfg.Agents.Press), Double: agentDefault(e.cfg.Agents.Double)}
+	return nil
 }
 
 // do performs an action, or hands it to run. It reports false when it
@@ -857,7 +801,7 @@ func (e *Engine) builtin(name, b string) bool {
 		e.effect(name, func() error { return e.exec.Show(p, false) })
 	case b == "agent.show" || b == "agent.show_zoom":
 		var p *rex.Pane
-		if _, ok := agentIndex(name); ok {
+		if _, ok := config.AgentIndex(name); ok {
 			if e.cur != nil && e.cur.agent != "" {
 				p = e.pane(e.cur.agent)
 			}
@@ -920,11 +864,4 @@ func (e *Engine) setLayer(i int) {
 	}
 	taps := e.takeWaiting(func(name string, s *keyState) bool { return !s.pressed || !eager(name, e.binding(name)) })
 	e.fireTaps(taps)
-}
-
-func agentIndex(name string) (int, bool) {
-	if len(name) == 4 && strings.HasPrefix(name, "AG0") && name[3] >= '0' && name[3] <= '5' {
-		return int(name[3] - '0'), true
-	}
-	return 0, false
 }

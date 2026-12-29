@@ -14,16 +14,11 @@ import (
 // service runs a copy at one fixed path, and the daemon refreshes that copy
 // from the installed binary (REX_MICRO_SOURCE) when it changes.
 
-func stableDir() string {
-	if d := os.Getenv("REX_MICRO_BIN_DIR"); d != "" {
-		return d
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Application Support", "rex-micro", "bin")
-}
-
 // StablePath is where the service's executable lives.
-func StablePath() string { return filepath.Join(stableDir(), "rex-micro") }
+func StablePath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "Application Support", "rex-micro", "bin", "rex-micro")
+}
 
 // refreshFromSource copies REX_MICRO_SOURCE over this executable when they
 // differ. It reports true when a new version was installed, so the caller

@@ -61,7 +61,7 @@ func Build(e *engine.Engine, cfg *config.Config) Sheet {
 		// from is the active layer or the base (0); on the base nothing is
 		// marked, since nothing falls through to it.
 		k := Key{Cap: config.Caps[name], Main: "—", Own: from > 0}
-		if agent, ok := agentKey(name); ok && showsAgent(b) {
+		if agent, ok := config.AgentIndex(name); ok && showsAgent(b) {
 			// The key's destination and its light, as the pad has them: in
 			// sessions or slots mode a pane without an agent still opens.
 			slot := e.AgentSlot(agent)
@@ -83,7 +83,7 @@ func Build(e *engine.Engine, cfg *config.Config) Sheet {
 				k.Light = fmt.Sprintf("#%06X", l.Color)
 			}
 			// What the key does, unless it is the usual show, double to zoom.
-			if !standardAgent(b) {
+			if !b.StandardAgent() {
 				for _, g := range []string{"press", "double", "hold", "down", "up"} {
 					if a := b.Gesture(g); a != nil {
 						k.More = append(k.More, g+": "+engine.Brief(a))
@@ -131,31 +131,12 @@ func plumbing(combo string) bool {
 	return err == nil && n >= 13 && n <= 24
 }
 
-// standardAgent reports whether b is exactly press to show the agent and
-// double-press to show it zoomed, which the tile needs no words for.
-func standardAgent(b *config.KeyBinding) bool {
-	for _, g := range []string{"hold", "down", "up"} {
-		if b.Gesture(g) != nil {
-			return false
-		}
-	}
-	p, d := b.Gesture("press"), b.Gesture("double")
-	return p != nil && d != nil && p.Builtin == "agent.show" && d.Builtin == "agent.show_zoom"
-}
-
 // cssColor is a config color ("#RRGGBB" or "RRGGBB") as CSS takes it.
 func cssColor(c string) string {
 	if v, err := protocol.ParseColor(c); err == nil {
 		return fmt.Sprintf("#%06X", v)
 	}
 	return defaultColor
-}
-
-func agentKey(name string) (int, bool) {
-	if len(name) == 4 && strings.HasPrefix(name, "AG0") && name[3] >= '0' && name[3] <= '5' {
-		return int(name[3] - '0'), true
-	}
-	return 0, false
 }
 
 // showsAgent reports whether every gesture of b only shows the key's agent.

@@ -103,8 +103,8 @@ func TestAgentKeyOrderRejectsInvalidAndNonPassingSteps(t *testing.T) {
 			if known {
 				t.Fatalf("resolveAgentOrder(%v) reported known=true", ids)
 			}
-			if order != defaultAgentOrder {
-				t.Fatalf("order = %v, want %v", order, defaultAgentOrder)
+			if order != config.AgentKeys {
+				t.Fatalf("order = %v, want %v", order, config.AgentKeys)
 			}
 			slots := buildAgentTestSlots(order, states)
 			for i, want := range states {
@@ -130,8 +130,8 @@ func TestAgentKeyOrderPreservesValidCustomOrder(t *testing.T) {
 	states := [agents.Keys]string{"working", "blocked", "error", "done", "idle", "empty"}
 	slots := buildAgentTestSlots(order, states)
 	for pos, id := range custom {
-		idx, ok := agentKeyIndex(id)
-		if !ok || slots[idx].State != states[pos] {
+		idx := len(custom) - 1 - pos // custom is the reverse physical order
+		if slots[idx].State != states[pos] {
 			t.Fatalf("slot for %s (idx %d) = %q, want %q", id, idx, slots[idx].State, states[pos])
 		}
 	}

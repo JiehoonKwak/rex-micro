@@ -1,9 +1,8 @@
 package daemon
 
 import (
-	"fmt"
-
 	"github.com/JiehoonKwak/rex-micro/internal/agents"
+	"github.com/JiehoonKwak/rex-micro/internal/config"
 	"github.com/JiehoonKwak/rex-micro/internal/hid"
 	"github.com/JiehoonKwak/rex-micro/internal/rex"
 )
@@ -89,7 +88,7 @@ func (d *daemon) snapshotStatus() Status {
 	}
 	s.Slots = nil
 	for i, sl := range d.slots {
-		s.Slots = append(s.Slots, slotStatus(fmt.Sprintf("AG%02d", i), sl))
+		s.Slots = append(s.Slots, slotStatus(config.AgentKeys[i], sl))
 	}
 	if p := rex.Current(d.panes); p != nil {
 		s.Shown = &ShownPane{Host: p.Host, Session: p.Session, Label: p.SessionLabel, Window: p.Window, Block: p.Block}

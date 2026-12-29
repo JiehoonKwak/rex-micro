@@ -338,26 +338,11 @@ func keys(args []string) error {
 		}
 		fmt.Fprintf(w, "layer %d: %s%s\n", i+1, layer.Name, when)
 		for _, k := range config.KeyNames {
-			fmt.Fprintf(w, "  %s\t%s\n", k, describe(cfg, i, k))
+			binding, _ := cfg.Binding(i, k)
+			fmt.Fprintf(w, "  %s\t%s\n", k, engine.Describe(binding))
 		}
 	}
 	return w.Flush()
-}
-
-// describe explains key k on layer i without driving the engine.
-func describe(cfg *config.Config, layer int, k string) string {
-	c := *cfg
-	c.Layers = append([]config.Layer{}, cfg.Layers...)
-	// Put the wanted layer's keys over the base so fall-through shows.
-	merged := config.Layer{Name: cfg.Layers[layer].Name, Keys: map[string]*config.KeyBinding{}}
-	for n, b := range cfg.Layers[0].Keys {
-		merged.Keys[n] = b
-	}
-	for n, b := range cfg.Layers[layer].Keys {
-		merged.Keys[n] = b
-	}
-	c.Layers[0] = merged
-	return engine.New(&c, nil, nil, nil).Describe(k)
 }
 
 func skill(args []string) error {

@@ -77,9 +77,8 @@ func Glyphs(combo string) string {
 	return b.String()
 }
 
-// Describe explains what a key does in the active layer, for `rex-micro keys`.
-func (e *Engine) Describe(name string) string {
-	b := e.binding(name)
+// Describe lists the gestures and actions of a resolved key binding.
+func Describe(b *config.KeyBinding) string {
 	if b == nil {
 		return "-"
 	}

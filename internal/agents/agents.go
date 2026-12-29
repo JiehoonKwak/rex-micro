@@ -12,7 +12,7 @@ import (
 )
 
 // Keys is the number of Agent Keys.
-const Keys = 6
+const Keys = len(config.AgentKeys)
 
 // Slot is what one Agent Key stands for. Pane is nil for an empty key.
 type Slot struct {

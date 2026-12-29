@@ -432,23 +432,22 @@ func TestWatchScriptStaysAttachedAndPrintsOnChange(t *testing.T) {
 }
 
 func TestSnapshotScriptFindsShownPaneAndPrograms(t *testing.T) {
-	for _, app := range []string{"", "client:app", "my-mac", "phone-less-label"} {
+	// An unknown label falls back to the latest sizing from any app.
+	// Here the phone sized B more recently than the local app sized A.
+	for app, want := range map[string]string{
+		"": "bA", "client:app": "bA", "my-mac": "bA",
+		"phone": "bB", "phone-less-label": "bB",
+	} {
 		c := &Client{Runner: luaRex{t}, App: app}
 		panes, err := c.Snapshot()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cur := Current(panes); app != "phone-less-label" && (cur == nil || cur.Block != "bA") {
-			t.Fatalf("app %q: current = %+v", app, cur)
+		if cur := Current(panes); cur == nil || cur.Block != want {
+			t.Fatalf("app %q: current = %+v, want %s", app, cur, want)
 		}
 	}
-	// A configured label names the app on this Mac; the phone's later
-	// sizing of B still must not count.
-	c := &Client{Runner: luaRex{t}, App: "phone"}
-	if p, _ := c.Snapshot(); Current(p) == nil || Current(p).Block != "bB" {
-		t.Fatalf("label phone: current = %+v", Current(p))
-	}
-	c = &Client{Runner: luaRex{t}}
+	c := &Client{Runner: luaRex{t}}
 	panes, err := c.Snapshot()
 	if err != nil {
 		t.Fatal(err)
