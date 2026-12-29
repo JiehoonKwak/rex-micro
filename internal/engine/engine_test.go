@@ -670,6 +670,25 @@ func TestToggleReleaseFollowsItsPress(t *testing.T) {
 	}
 }
 
+func TestImmediateReleaseAfterQueuedShortcut(t *testing.T) {
+	for _, up := range []string{"layer.next", "keys.show"} {
+		cfg, err := config.Parse("[[layer]]\nname = \"base\"\n[layer.keys]\nMIC = { down = { shortcut = \"right_option\" }, up = { builtin = \"" + up + "\" } }\n[[layer]]\nname = \"two\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, skip := range []bool{true, false} {
+			var runDown func()
+			e := New(cfg, &skipper{skip: skip}, func(f func(), _ bool) { runDown = f }, t.Logf)
+			micDown(e)
+			runDown() // the worker knows the result before the key is released
+			micUp(e)
+			if (e.Layer() == 1) != (up == "layer.next" && !skip) || e.KeysShown() != (up == "keys.show" && !skip) {
+				t.Errorf("up %s, skipped %v: layer %d, keys shown %v", up, skip, e.Layer(), e.KeysShown())
+			}
+		}
+	}
+}
+
 func TestUnrelatedUpShortcutKeepsFocusCheck(t *testing.T) {
 	e, r := setup(t, "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { down = { shortcut = \"cmd+l\" }, up = { shortcut = \"cmd+w\" } }\n")
 	e.SetContext("Google Chrome", "")

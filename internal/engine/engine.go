@@ -109,18 +109,15 @@ type keyState struct {
 	// the press to another pane. Only the ID is kept: where the pane is (its
 	// window) is looked up when the gesture fires.
 	agent string
-	press *keyPress
+	// Each press with a down action shares its outcome with its queued
+	// effects. Nil means up acts alone. Zero means down has not run yet.
+	downState *atomic.Uint32
 }
 
-// press pairs one key press's down and up effects. The up runs only if the
-// down did (or there is none), so a toggle pressed once on down and once on
-// up never ends up toggled when the down was dropped or skipped. A released
-// down always gets its up, wherever focus has gone since.
-type keyPress struct {
-	hasDown bool
-	skipped bool // the down had nothing to act on; the engine's own state
-	started atomic.Bool
-}
+const (
+	downStarted uint32 = iota + 1
+	downSkipped
+)
 
 // New builds an engine. run decides where effects execute (nil = inline).
 // run executes an effect; essential is true for effects that finish something
@@ -298,7 +295,10 @@ func (e *Engine) keyDown(name string, now time.Time) {
 		}
 	}
 	s.down, s.downAt, s.holdFired = true, now, false
-	s.press = &keyPress{hasDown: gestureAction(s.binding, "down") != nil}
+	s.downState = nil
+	if gestureAction(s.binding, "down") != nil {
+		s.downState = new(atomic.Uint32)
+	}
 	e.fire(name, "down", s)
 	switch {
 	case s.binding.Gesture("hold") == nil && s.binding.Gesture("double") == nil:
@@ -577,7 +577,7 @@ func (e *Engine) fire(name, gesture string, s *keyState) {
 	}
 	// A gesture can fire another inside it (a layer switch fires waiting
 	// taps), so the one being fired is restored afterwards.
-	if gesture == "up" && s.press != nil && s.press.skipped {
+	if gesture == "up" && s.downState != nil && s.downState.Load() == downSkipped {
 		// Also an up that acts at once (a layer switch), which the queued
 		// effects' check would not stop.
 		e.logf("%s: its down action was skipped; skipped the up action", name)
@@ -588,12 +588,12 @@ func (e *Engine) fire(name, gesture string, s *keyState) {
 	e.cur, e.gesture, e.queued = s, gesture, false
 	e.countUse(name, gesture, s)
 	acted := e.do(name, a)
-	if gesture == "down" && s.press != nil {
+	if gesture == "down" {
 		switch {
 		case !acted:
-			s.press.skipped = true
+			s.downState.Store(downSkipped)
 		case !e.queued:
-			s.press.started.Store(true) // a builtin acted at once
+			s.downState.Store(downStarted) // a builtin acted at once
 		}
 	}
 }
@@ -741,15 +741,15 @@ func (e *Engine) do(name string, a *config.Action) bool {
 // them. Posting at once also makes a focus check moot. The release follows
 // only a press that went out.
 func (e *Engine) holdNow(name, combo string) {
-	down, p := e.gesture == "down", e.cur.press
+	down, state := e.gesture == "down", e.cur.downState
 	e.queued = true
-	if !down && p != nil && !p.started.Load() {
+	if !down && state.Load() != downStarted {
 		e.logf("%s: its press did not go out; nothing to release", name)
 		return
 	}
 	err := e.exec.HoldShortcut(combo, down)
-	if down && p != nil && err == nil {
-		p.started.Store(true)
+	if down && err == nil {
+		state.Store(downStarted)
 	}
 	if err != nil {
 		e.logf("%s: %v", name, err)
@@ -757,21 +757,21 @@ func (e *Engine) holdNow(name, combo string) {
 }
 
 func (e *Engine) effect(name string, f func() error) {
-	gesture, p := e.gesture, e.cur.press
+	gesture, state := e.gesture, e.cur.downState
 	e.queued = true
 	e.run(func() {
-		if gesture == "up" && p != nil && p.hasDown && !p.started.Load() {
+		if gesture == "up" && state != nil && state.Load() != downStarted {
 			e.logf("%s: its down action did not run; skipped the up action", name)
 			return
 		}
-		if gesture == "down" && p != nil {
+		if gesture == "down" {
 			// Started as soon as it begins: a release run beside a down
 			// that is still going (at shutdown) must still finish it.
-			p.started.Store(true)
+			state.Store(downStarted)
 		}
 		err := f()
-		if gesture == "down" && p != nil && errors.Is(err, ErrSkipped) {
-			p.started.Store(false)
+		if gesture == "down" && errors.Is(err, ErrSkipped) {
+			state.Store(downSkipped)
 		}
 		if err != nil && !errors.Is(err, ErrSkipped) {
 			e.logf("%s: %v", name, err)
