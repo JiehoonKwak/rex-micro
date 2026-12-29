@@ -100,7 +100,8 @@ func (d *daemon) padWorker(stop <-chan struct{}) {
 func (d *daemon) tell(i int) error {
 	var err error
 	for try := 0; try < 3; try++ {
-		if err = d.padIO.FocusApp(padmap.Link(i)); err == nil {
+		if err = d.padIO.FocusApp(padmap.Link(i)); err == nil || err == micro.ErrPaused {
+			// Resume sends the current layer again.
 			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -140,6 +141,10 @@ func (d *daemon) onPadDone(r *padDone) {
 		return // the config changed while it ran; a newer job follows
 	}
 	switch {
+	case r.err == micro.ErrPaused:
+		if d.status.Connected {
+			d.syncPad()
+		}
 	case r.err != nil:
 		d.status.PadLayers = "error: " + r.err.Error()
 		d.logger.Printf("pad layers: %v", r.err)

@@ -133,11 +133,10 @@ type daemon struct {
 	padGen    int
 	padSynced bool
 	padToldAt time.Time
-	padWant   int         // the layer last sent to the pad
-	padIO     padPort     // the pad, as the worker uses it
-	padProbe  bool        // the pad connected while paused; ask its firmware on resume
-	padHeld   atomic.Bool // paused, as the probe goroutine sees it
-	padResync bool        // a keymap sync was put off by a pause
+	padWant   int     // the layer last sent to the pad
+	padIO     padPort // the pad, as the worker uses it
+	padProbe  bool    // the pad connected while paused; ask its firmware on resume
+	padResync bool    // a keymap sync was put off by a pause
 
 	// The keys overlay (overlay.go).
 	keys     keysView
@@ -459,12 +458,17 @@ func (d *daemon) probePad() {
 			case <-d.stop:
 				return
 			}
-			if d.padHeld.Load() { // a pause came meanwhile; the resume probes
+			if d.pad.Paused() {
+				err = micro.ErrPaused
+			} else {
+				st, err = d.padIO.Status(1500 * time.Millisecond)
+			}
+			if err == nil {
+				break
+			}
+			if err == micro.ErrPaused {
 				tell(request{probe: true})
 				return
-			}
-			if st, err = d.padIO.Status(1500 * time.Millisecond); err == nil {
-				break
 			}
 		}
 		if stopped() {
@@ -481,15 +485,14 @@ func (d *daemon) probePad() {
 
 // pause stops the daemon acting on the pad for a client such as
 // `rex-micro test`: inputs are ignored and the pad gets nothing, neither
-// lights, layer notices, keymap syncs nor polls. Pad I/O that waited for the
-// worker is dropped and redone by the last resume; one the worker already
-// began finishes.
+// lights, layer notices, keymap syncs nor polls. Finish the current message
+// before replying. The last resume replays work interrupted by the pause.
 func (d *daemon) pause() {
 	if d.pauses == 0 {
 		d.eng.Reset()
+		d.pad.SetPaused(true)
 	}
 	d.pauses++
-	d.padHeld.Store(true)
 	d.updatePadOn()
 	select {
 	case <-d.padJobs:
@@ -509,9 +512,12 @@ func (d *daemon) resume() {
 		return
 	}
 	d.pauses--
-	d.padHeld.Store(d.pauses > 0)
+	if d.pauses > 0 {
+		return
+	}
+	d.pad.SetPaused(false)
 	d.updatePadOn()
-	if d.pauses > 0 || !d.status.Connected {
+	if !d.status.Connected {
 		return
 	}
 	d.render(true)
@@ -694,7 +700,7 @@ func (d *daemon) onRequest(r request, logger *log.Logger) {
 		go func() { <-r.done; d.requests <- request{resume: true} }()
 	case r.resume:
 		d.resume()
-	case r.probe:
+	case r.probe && d.status.Connected:
 		d.probePad()
 	case r.pad != nil:
 		d.onPadDone(r.pad)

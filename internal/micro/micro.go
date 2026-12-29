@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JiehoonKwak/rex-micro/internal/hid"
@@ -48,6 +49,7 @@ type Pad struct {
 	dec     protocol.Decoder
 	mu      sync.Mutex
 	wmu     sync.Mutex // one message, with its recovery, at a time
+	paused  atomic.Bool
 	nextID  int
 	waiters map[int]waiter
 	hooks   Hooks
@@ -73,6 +75,22 @@ func New(dev hid.Device, hooks Hooks) *Pad {
 func (p *Pad) Events() <-chan Event { return p.events }
 func (p *Pad) Transport() string    { return p.dev.Transport() }
 func (p *Pad) Close() error         { return p.dev.Close() }
+
+// ErrPaused tells a writer to defer its work until the pad is available again.
+var ErrPaused = errors.New("pad writes paused")
+
+// SetPaused stops new messages before waiting for the current write and
+// any recovery to finish. An outstanding request can still receive its reply.
+func (p *Pad) SetPaused(paused bool) {
+	p.paused.Store(paused)
+	if paused {
+		// Hold the writer through return so pause can be acknowledged safely.
+		p.wmu.Lock()
+		defer p.wmu.Unlock()
+	}
+}
+
+func (p *Pad) Paused() bool { return p.paused.Load() }
 
 func (p *Pad) loop() {
 	defer close(p.events)
@@ -132,6 +150,9 @@ func (p *Pad) write(payload []byte) error {
 func (p *Pad) deliver(payload []byte) error {
 	p.wmu.Lock()
 	defer p.wmu.Unlock()
+	if p.Paused() {
+		return ErrPaused
+	}
 	err := p.write(payload)
 	if err != nil {
 		_ = p.write(nil)
@@ -144,8 +165,8 @@ func (p *Pad) deliver(payload []byte) error {
 func (p *Pad) Send(payload []byte) error {
 	var err error
 	for try := 0; try < sendTries; try++ {
-		if err = p.deliver(payload); err == nil {
-			return nil
+		if err = p.deliver(payload); err == nil || err == ErrPaused {
+			return err
 		}
 	}
 	return err
@@ -178,6 +199,9 @@ func (p *Pad) Call(method string, params any, timeout time.Duration) (protocol.M
 		forget := func() { p.mu.Lock(); delete(p.waiters, id); p.mu.Unlock() }
 		if err = p.deliver(protocol.Request(method, params, id)); err != nil {
 			forget()
+			if err == ErrPaused {
+				return protocol.Message{}, err
+			}
 			continue
 		}
 		select {
@@ -246,7 +270,7 @@ const fileChunk = 3072
 // a lost reply to the last chunk, rename a fragment over name.
 func (p *Pad) WriteFile(name, data string) error {
 	var err error
-	for try := 0; try < 3; try++ {
+	for try := 0; try < 3 && err != ErrPaused; try++ {
 		if err = p.writeOnce(name, []byte(data)); err != nil {
 			continue // a cut write was already ended by deliver
 		}

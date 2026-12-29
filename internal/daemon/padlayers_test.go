@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -240,6 +241,71 @@ func TestPausedDaemonLeavesThePad(t *testing.T) {
 	d.onRequest(request{resume: true}, d.logger)
 	eventually(t, "the layer told after the resume", func() bool {
 		return slices.Contains(pad.got()[n:], "host.focused_app "+padmap.Link(0))
+	})
+}
+
+type blockedWriter struct {
+	*fakeDevice
+	once             sync.Once
+	writing, release chan struct{}
+}
+
+func (w *blockedWriter) Send(frame func(string) [][]byte) error {
+	w.once.Do(func() { close(w.writing); <-w.release })
+	return w.fakeDevice.Send(frame)
+}
+
+type observedProbe struct {
+	*micro.Pad
+	started chan struct{}
+}
+
+func (p *observedProbe) Status(timeout time.Duration) (micro.Status, error) {
+	p.started <- struct{}{}
+	return p.Pad.Status(timeout)
+}
+
+func TestPauseWhileConnectProbeWaitsForWriter(t *testing.T) {
+	dev := &blockedWriter{fakeDevice: &fakeDevice{events: make(chan hid.Event)}, writing: make(chan struct{}), release: make(chan struct{})}
+	defer close(dev.events)
+	stop, done := make(chan struct{}), make(chan struct{})
+	defer close(stop)
+	defer close(done)
+	d := padDaemon(t)
+	d.requests, d.stop = make(chan request, 8), stop
+	d.pad = micro.New(dev, micro.Hooks{})
+	probe := &observedProbe{Pad: d.pad, started: make(chan struct{}, 1)}
+	d.padIO = probe
+	go d.pad.Send([]byte(`{"m":"first"}`))
+	<-dev.writing
+	d.probePad()
+	<-probe.started // the probe passed its initial pause check
+
+	reply := make(chan any, 1)
+	go d.onRequest(request{Cmd: "pause", reply: reply, done: done}, d.logger)
+	eventually(t, "pause requested", d.pad.Paused)
+	select {
+	case <-reply:
+		close(dev.release)
+		t.Fatal("pause acknowledged before the previous message finished")
+	default:
+	}
+	close(dev.release)
+	<-reply
+	eventually(t, "probe sent or deferred", func() bool { return len(dev.sent()) > 1 || len(d.requests) > 0 })
+	if got := dev.sent(); len(got) != 1 {
+		t.Fatalf("probe slipped through the pause: %v", got)
+	}
+	d.onRequest(<-d.requests, d.logger)
+	d.pause()
+	d.resume() // one client still owns the pad
+	d.lightsOff()
+	if got := dev.sent(); len(got) != 1 {
+		t.Fatalf("a nested pause let the daemon write: %v", got)
+	}
+	d.resume()
+	eventually(t, "probe after the last resume", func() bool {
+		return strings.Contains(strings.Join(dev.sent(), " "), "device.status")
 	})
 }
 
