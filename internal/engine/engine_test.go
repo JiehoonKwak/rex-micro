@@ -891,12 +891,29 @@ func TestWaitingTapFiresWhenItsWaitIsCut(t *testing.T) {
 	press(e, "ACT09", t0.Add(100*time.Millisecond))
 	want(t, r, `keys "" a`, `keys "" u`)
 
-	// When the pad goes away, a held key's release goes before a waiting
-	// tap's press, so a slow press cannot hold up a push-to-talk stop.
-	e, r = setup(t, "[[layer]]\nname = \"base\"\n[layer.keys]\nACT06 = { press = { key = \"a\" }, double = { key = \"b\" } }\nMIC = { down = { shell = \"start\" }, up = { shell = \"stop\" } }\n")
-	e.Input(protocol.Input{Kind: protocol.InputKey, Key: "ACT10", Down: true}, t0)
+	// Even when an earlier release switches layers, a waiting tap cannot
+	// delay the push-to-talk stop or take the next layer's binding.
+	e, r = setup(t, `[[layer]]
+name = "base"
+[layer.keys]
+ACT06 = { press = { key = "a" }, double = { key = "b" } }
+ACT07 = { down = { builtin = "none" }, up = { builtin = "layer.next" } }
+MIC = { down = { shell = "start" }, up = { shell = "stop" } }
+[[layer]]
+name = "two"
+[layer.keys]
+ACT06 = { key = "y" }
+`)
+	var layers []int
+	e.OnLayer = func(i int) { layers = append(layers, i) }
+	e.Input(protocol.Input{Kind: protocol.InputKey, Key: "ACT07", Down: true}, t0)
+	e.Input(protocol.Input{Kind: protocol.InputKey, Key: "ACT10", Down: true}, t0.Add(50*time.Millisecond))
 	press(e, "ACT06", t0.Add(100*time.Millisecond))
 	e.Reset()
+	e.Advance(t0.Add(time.Second))
+	if !slices.Equal(layers, []int{1}) {
+		t.Fatalf("layer changes = %v, want [1]", layers)
+	}
 	want(t, r, "shell start", "shell stop", `keys "" a`)
 }
 

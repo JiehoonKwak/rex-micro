@@ -156,12 +156,15 @@ func (e *Engine) SetConfig(cfg *config.Config) {
 // press cannot hold one up. Call it when inputs stop arriving: the pad
 // disconnected or the daemon paused.
 func (e *Engine) Reset() {
+	// Claim the taps first so a release that changes layers cannot fire
+	// them before the other releases.
+	taps := e.takeWaiting(func(string, *keyState) bool { return true })
 	for _, name := range e.inOrder() {
 		if s := e.keys[name]; s.down {
 			e.fire(name, "up", s)
 		}
 	}
-	e.fireWaiting(func(string, *keyState) bool { return true })
+	e.fireTaps(taps)
 	e.hideKeys()
 	e.keys = map[string]*keyState{}
 	e.micHeld = map[string]bool{}
@@ -397,12 +400,9 @@ func (e *Engine) inOrder() []string {
 	return names
 }
 
-// fireWaiting ends the double window of every released key that waits for
-// its second tap and that end picks, oldest first, and fires its press with
-// the binding it began with unless the press already fired (eager). Every
-// window it ends is closed before any press fires, so a press that switches
-// the layer, which ends windows again, cannot fire one twice.
-func (e *Engine) fireWaiting(end func(name string, s *keyState) bool) {
+// takeWaiting ends the selected double windows before firing any actions.
+// A nested layer switch cannot pick up the same tap twice.
+func (e *Engine) takeWaiting(end func(name string, s *keyState) bool) []string {
 	var due []string
 	for _, name := range e.inOrder() {
 		if s := e.keys[name]; !s.down && !s.tapAt.IsZero() && end(name, s) {
@@ -410,6 +410,10 @@ func (e *Engine) fireWaiting(end func(name string, s *keyState) bool) {
 			due = append(due, name)
 		}
 	}
+	return due
+}
+
+func (e *Engine) fireTaps(due []string) {
 	for _, name := range due {
 		if s := e.keys[name]; !s.pressed {
 			e.fire(name, "press", s)
@@ -914,7 +918,8 @@ func (e *Engine) setLayer(i int) {
 	if e.OnLayer != nil {
 		e.OnLayer(i)
 	}
-	e.fireWaiting(func(name string, s *keyState) bool { return !s.pressed || !eager(name, e.binding(name)) })
+	taps := e.takeWaiting(func(name string, s *keyState) bool { return !s.pressed || !eager(name, e.binding(name)) })
+	e.fireTaps(taps)
 }
 
 func agentIndex(name string) (int, bool) {
